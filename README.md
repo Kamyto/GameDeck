@@ -1,4 +1,8 @@
-# Game Deck
+<p align="center">
+  <img src="docs/icon.png" width="128" height="128" alt="Game Deck icon">
+</p>
+
+<h1 align="center">Game Deck</h1>
 
 A lightweight game launcher that lives in the Windows system tray.
 Click the tray icon and a small panel opens with the covers of every game installed on your PC, from all your stores, in one place.
@@ -14,6 +18,14 @@ Click the tray icon and a small panel opens with the covers of every game instal
 - **Tray menu**: right-click the tray icon for your 5 most recent games.
 - **Windows 11 look**: acrylic panel, system accent color and theme (light/dark), Fluent icons, smooth scrolling, and a 3D tilt on hover drawn by the Windows compositor.
 - **Light on resources**: no background work while the panel is closed, memory handed back to Windows a few seconds after closing, store scans at low priority.
+
+## Tray icon
+
+The icon follows the taskbar theme.
+
+| Dark taskbar | Light taskbar |
+| --- | --- |
+| <img src="docs/tray-dark.png" width="48" height="48" alt="Tray icon, dark taskbar"> | <img src="docs/tray-light.png" width="48" height="48" alt="Tray icon, light taskbar"> |
 
 ## Requirements
 
