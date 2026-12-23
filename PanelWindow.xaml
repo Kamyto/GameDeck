@@ -1,0 +1,585 @@
+<Window x:Class="GameDeck.PanelWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+        xmlns:local="clr-namespace:GameDeck"
+        Title="Game Deck" Width="490" Height="528"
+        WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
+        Background="Transparent" Foreground="{DynamicResource OL.Text}"
+        UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextRenderingMode="Grayscale"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14">
+    <Window.Resources>
+        <local:TileColorConverter x:Key="TileColor"/>
+        <local:StoreIconConverter x:Key="StoreIcon"/>
+        <BooleanToVisibilityConverter x:Key="BoolVis"/>
+        <FontFamily x:Key="IconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
+
+        <!-- Windows system icon (Segoe Fluent Icons) -->
+        <Style x:Key="Glyph" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource IconFont}"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="Width" Value="16"/>
+            <Setter Property="Height" Value="16"/>
+            <Setter Property="LineHeight" Value="16"/>
+            <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
+            <Setter Property="TextAlignment" Value="Center"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- Hidden scrollbar: the content still scrolls -->
+        <Style x:Key="BarlessScroller" TargetType="ScrollViewer">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollViewer">
+                        <ScrollContentPresenter CanContentScroll="{TemplateBinding CanContentScroll}"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Game tile: zoom + shadow on hover -->
+        <Style x:Key="TileBtn" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Card" CornerRadius="8" Background="Transparent" RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform><ScaleTransform ScaleX="1" ScaleY="1"/></Border.RenderTransform>
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Card" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1.05" Duration="0:0:0.16"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="Card" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1.05" Duration="0:0:0.16"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Card" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.2"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+                                            <DoubleAnimation Storyboard.TargetName="Card" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.2"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value="0.85"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Bottom bar / header icon button -->
+        <Style x:Key="IconBtn" TargetType="Button">
+            <Setter Property="Width" Value="40"/>
+            <Setter Property="Height" Value="40"/>
+            <Setter Property="Foreground" Value="{DynamicResource OL.Text}"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="B" Background="Transparent" CornerRadius="4">
+                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{DynamicResource OL.Hover}"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="{DynamicResource OL.Pressed}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Indicator" TargetType="Border">
+            <Setter Property="Width" Value="16"/>
+            <Setter Property="Height" Value="3"/>
+            <Setter Property="CornerRadius" Value="1.5"/>
+            <Setter Property="Background" Value="{DynamicResource OL.Accent}"/>
+            <Setter Property="VerticalAlignment" Value="Bottom"/>
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,0,3"/>
+        </Style>
+
+        <!-- "Set cover": one choice in the grid -->
+        <Style x:Key="ChoiceBtn" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Ring" CornerRadius="10" BorderThickness="2" BorderBrush="Transparent" Padding="2">
+                            <ContentPresenter/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Ring" Property="BorderBrush" Value="{DynamicResource OL.TextDim}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Settings -->
+        <Style x:Key="SectionLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource OL.Text}"/>
+            <Setter Property="Margin" Value="2,18,0,8"/>
+        </Style>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource OL.Card}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource OL.CardStroke}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="16,12"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+            <Setter Property="MinHeight" Value="64"/>
+        </Style>
+        <Style x:Key="CardTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Foreground" Value="{DynamicResource OL.Text}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <!-- Windows 11 Settings look: rows with an icon, expandable groups with sub-rows -->
+        <Style x:Key="RowIcon" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{StaticResource IconFont}"/>
+            <Setter Property="FontSize" Value="18"/>
+            <Setter Property="Width" Value="20"/>
+            <Setter Property="Margin" Value="0,0,14,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextAlignment" Value="Center"/>
+            <Setter Property="Foreground" Value="{DynamicResource OL.Text}"/>
+        </Style>
+        <Style x:Key="Group" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource OL.Card}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource OL.CardStroke}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+        </Style>
+        <Style x:Key="ExpHeader" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource OL.Text}"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="B" Background="Transparent" CornerRadius="6" Padding="16,0" MinHeight="64">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{DynamicResource OL.Hover}"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="{DynamicResource OL.Pressed}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SubRow" TargetType="Border">
+            <Setter Property="BorderBrush" Value="{DynamicResource OL.Divider}"/>
+            <Setter Property="BorderThickness" Value="0,1,0,0"/>
+            <Setter Property="Padding" Value="50,8,16,8"/>
+            <Setter Property="MinHeight" Value="52"/>
+        </Style>
+        <Style x:Key="CardHint" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource OL.TextDim}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,2,0,0"/>
+        </Style>
+        <Style x:Key="StatusHint" TargetType="TextBlock" BasedOn="{StaticResource CardHint}">
+            <Style.Triggers>
+                <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+    <!-- tint over the acrylic: stays put while the content slides in -->
+    <Border x:Name="Tint"/>
+    <Grid x:Name="Root" ClipToBounds="True">
+        <Grid.RenderTransform><TranslateTransform x:Name="OpenSlide"/></Grid.RenderTransform>
+
+        <!-- ============ LIBRARY ============ -->
+        <Grid x:Name="LibraryLayer">
+            <Grid.RenderTransform><TranslateTransform x:Name="LibShift"/></Grid.RenderTransform>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="56"/>
+            </Grid.RowDefinitions>
+
+            <Grid x:Name="GridHost" Grid.Row="0" ClipToBounds="True">
+                <Grid x:Name="ListLayer">
+                    <Grid.RenderTransform><TranslateTransform x:Name="ListShift"/></Grid.RenderTransform>
+                    <ItemsControl x:Name="Games" Focusable="False"
+                                  VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                  VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.CacheLengthUnit="Item" VirtualizingPanel.CacheLength="2,2"
+                                  ScrollViewer.CanContentScroll="True">
+                        <ItemsControl.Template>
+                            <ControlTemplate TargetType="ItemsControl">
+                                <ScrollViewer x:Name="PART_Scroller" Style="{StaticResource BarlessScroller}" CanContentScroll="True" Focusable="False"
+                                              VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+                                    <!-- 8 px above and below the two visible rows: room for the hover zoom and shadow -->
+                                    <ItemsPresenter Margin="0,8"/>
+                                </ScrollViewer>
+                            </ControlTemplate>
+                        </ItemsControl.Template>
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <ItemsControl ItemsSource="{Binding}" Focusable="False" Height="228" HorizontalAlignment="Center">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Style="{StaticResource TileBtn}" Margin="9"
+                                                    Click="Tile_Click" MouseRightButtonUp="Tile_RightClick"
+                                                    MouseEnter="Tile_MouseEnter" MouseMove="Tile_MouseMove" MouseLeave="Tile_MouseLeave">
+                                                <!-- children order is used by the tilt code: 0 color, 1 name, 2 cover (clip + image), 3 glare, 4 front layer -->
+                                                <Grid Width="140" Height="210">
+                                                    <Border CornerRadius="8" Background="{Binding Name, Converter={StaticResource TileColor}}"/>
+                                                    <TextBlock Text="{Binding Name}" TextWrapping="Wrap" VerticalAlignment="Bottom" Margin="12,0,46,12"
+                                                               FontSize="14" FontWeight="SemiBold" Foreground="White"/>
+                                                    <Grid>
+                                                        <Grid.Clip><RectangleGeometry Rect="0,0,140,210" RadiusX="8" RadiusY="8"/></Grid.Clip>
+                                                        <Image Source="{Binding Thumb, NotifyOnTargetUpdated=True}" Stretch="UniformToFill"
+                                                               RenderTransformOrigin="0.5,0.5" TargetUpdated="Cover_TargetUpdated"/>
+                                                    </Grid>
+                                                    <Border CornerRadius="8" Opacity="0" IsHitTestVisible="False"/>
+                                                    <Grid>
+                                                        <!-- store logo on a frosted disc (blur + dark tint, prepared with the cover) -->
+                                                        <Grid Width="34" Height="34" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,5,5" IsHitTestVisible="False">
+                                                            <Ellipse Fill="#61000000" Stroke="#1AFFFFFF" StrokeThickness="1"/>
+                                                            <Image Source="{Binding Chip}"/>
+                                                            <Image Source="{Binding Store, Converter={StaticResource StoreIcon}}" Width="24" Height="24"
+                                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                        </Grid>
+                                                    </Grid>
+                                                </Grid>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock x:Name="EmptyText" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                               Foreground="{DynamicResource OL.TextDim}" FontSize="14" Visibility="Collapsed"/>
+                </Grid>
+                <!-- snapshot of the previous tab while it slides away -->
+                <Image x:Name="Ghost" IsHitTestVisible="False" Stretch="Fill" Visibility="Collapsed">
+                    <Image.RenderTransform><TranslateTransform x:Name="GhostShift"/></Image.RenderTransform>
+                </Image>
+                <!-- the hovered cover, drawn in 3D over its tile -->
+            </Grid>
+
+            <!-- Bottom bar -->
+            <Border Grid.Row="1" Background="{DynamicResource OL.Bar}">
+                <DockPanel Margin="10,0" LastChildFill="False" VerticalAlignment="Center">
+                    <Button x:Name="LibBtn" Style="{StaticResource IconBtn}" ToolTip="Library" Click="LibBtn_Click">
+                        <Grid>
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xF0E2;"/>
+                            <Border x:Name="LibInd" Style="{StaticResource Indicator}"/>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="FavBtn" Style="{StaticResource IconBtn}" ToolTip="Favorites" Click="FavBtn_Click" Margin="2,0,0,0">
+                        <Grid>
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xE734;"/>
+                            <Border x:Name="FavInd" Style="{StaticResource Indicator}"/>
+                        </Grid>
+                    </Button>
+
+                    <Button x:Name="SettingsBtn" DockPanel.Dock="Right" Style="{StaticResource IconBtn}" ToolTip="Settings" Click="SettingsBtn_Click" Margin="2,0,0,0">
+                        <TextBlock Style="{StaticResource Glyph}" Text="&#xE713;"/>
+                    </Button>
+                    <Button x:Name="RescanBtn" DockPanel.Dock="Right" Style="{StaticResource IconBtn}" ToolTip="Rescan stores" Click="RescanBtn_Click" Margin="2,0,0,0">
+                        <TextBlock Style="{StaticResource Glyph}" Text="&#xE72C;" RenderTransformOrigin="0.5,0.5">
+                            <TextBlock.RenderTransform><RotateTransform x:Name="SpinRotate"/></TextBlock.RenderTransform>
+                        </TextBlock>
+                    </Button>
+                    <!-- Search: the lens opens into a field -->
+                    <Border x:Name="SearchBox" DockPanel.Dock="Right" Width="40" Height="40" CornerRadius="6" BorderThickness="1"
+                            Background="Transparent" BorderBrush="Transparent">
+                        <Grid>
+                            <TextBlock x:Name="SearchHint" Text="Search games" Margin="36,0,30,0" VerticalAlignment="Center" FontSize="13"
+                                       Foreground="{DynamicResource OL.TextDim}" IsHitTestVisible="False" Visibility="Collapsed"/>
+                            <TextBox x:Name="SearchText" Style="{x:Null}" Margin="34,0,30,0" VerticalAlignment="Center" FontSize="13"
+                                     BorderThickness="0" Background="Transparent" Foreground="{DynamicResource OL.Text}" CaretBrush="{DynamicResource OL.Text}"
+                                     SelectionBrush="{DynamicResource OL.Accent}" FocusVisualStyle="{x:Null}" Visibility="Collapsed"
+                                     TextChanged="SearchText_TextChanged" PreviewKeyDown="SearchText_PreviewKeyDown" LostKeyboardFocus="SearchText_LostKeyboardFocus"/>
+                            <Button x:Name="SearchClear" Style="{StaticResource IconBtn}" Width="28" Height="28" HorizontalAlignment="Right" Margin="0,0,4,0"
+                                    ToolTip="Clear" Click="SearchClear_Click" Visibility="Collapsed">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="10" Text="&#xE711;"/>
+                            </Button>
+                            <Button x:Name="SearchBtn" Style="{StaticResource IconBtn}" Width="38" Height="38" HorizontalAlignment="Left" ToolTip="Search" Click="SearchBtn_Click">
+                                <TextBlock Style="{StaticResource Glyph}" Text="&#xE721;"/>
+                            </Button>
+                        </Grid>
+                    </Border>
+                </DockPanel>
+            </Border>
+        </Grid>
+
+        <!-- ============ SETTINGS ============ -->
+        <Grid x:Name="SettingsLayer" Visibility="Collapsed">
+            <Grid.RenderTransform><TranslateTransform x:Name="SetShift"/></Grid.RenderTransform>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="56"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+
+            <DockPanel Grid.Row="0" Margin="10,0,16,0" VerticalAlignment="Center">
+                <Button Style="{StaticResource IconBtn}" ToolTip="Back" Click="Back_Click">
+                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE72B;"/>
+                </Button>
+                <TextBlock Text="Settings" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" Margin="10,0,0,2"/>
+            </DockPanel>
+
+            <ScrollViewer x:Name="SettingsScroller" Grid.Row="1" Style="{StaticResource BarlessScroller}" VerticalScrollBarVisibility="Hidden"
+                          HorizontalScrollBarVisibility="Disabled" CanContentScroll="False">
+                <StackPanel Margin="16,6,16,20">
+
+                    <TextBlock Text="Appearance" Style="{StaticResource SectionLabel}" Margin="2,4,0,8"/>
+                    <Border Style="{StaticResource Card}">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Left" Style="{StaticResource RowIcon}" Text="&#xE790;"/>
+                            <ComboBox x:Name="ThemeBox" DockPanel.Dock="Right" VerticalAlignment="Center" Width="170" SelectionChanged="ThemeBox_SelectionChanged">
+                                <ComboBoxItem Content="Use system setting" Tag="System"/>
+                                <ComboBoxItem Content="Light" Tag="Light"/>
+                                <ComboBoxItem Content="Dark" Tag="Dark"/>
+                            </ComboBox>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock Text="Theme" Style="{StaticResource CardTitle}"/>
+                                <TextBlock Text="The accent color follows Windows" Style="{StaticResource CardHint}"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+
+                    <TextBlock Text="Library" Style="{StaticResource SectionLabel}"/>
+                    <Border Style="{StaticResource Group}">
+                        <StackPanel>
+                            <Button Style="{StaticResource ExpHeader}" Tag="CoversBody" Click="Expander_Click">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Left" Style="{StaticResource RowIcon}" Text="&#xE8B9;"/>
+                                    <TextBlock DockPanel.Dock="Right" FontFamily="{StaticResource IconFont}" FontSize="12" Text="&#xE70D;" VerticalAlignment="Center" Margin="12,0,0,0" RenderTransformOrigin="0.5,0.5">
+                                        <TextBlock.RenderTransform><RotateTransform/></TextBlock.RenderTransform>
+                                    </TextBlock>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="Covers" Style="{StaticResource CardTitle}"/>
+                                        <TextBlock Text="SteamGridDB covers for games from every store" Style="{StaticResource CardHint}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Button>
+                            <Border x:Name="CoversBody" Visibility="Collapsed" ClipToBounds="True">
+                                <StackPanel>
+                            <Border Style="{StaticResource SubRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                        <TextBlock Text="API key" Style="{StaticResource CardTitle}"/>
+                                        <TextBlock Style="{StaticResource CardHint}"><Hyperlink Foreground="{DynamicResource OL.Accent}" Click="KeyLink_Click">Get a free key</Hyperlink></TextBlock>
+                                    </StackPanel>
+                                    <DockPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <ui:Button x:Name="TestKeyBtn" DockPanel.Dock="Right" Content="Test" Margin="6,0,0,0" Click="TestKey_Click"/>
+                                        <ui:PasswordBox x:Name="KeyBox" PlaceholderText="Paste your API key" RevealButtonEnabled="True" PasswordChanged="KeyBox_PasswordChanged"/>
+                                    </DockPanel>
+                                    <TextBlock x:Name="KeyStatus" Grid.Row="1" Grid.Column="1" Style="{StaticResource StatusHint}" Margin="2,6,0,0"/>
+                                </Grid>
+                            </Border>
+                            <Border Style="{StaticResource SubRow}">
+                                <DockPanel>
+                                    <ui:Button x:Name="RetryCoversBtn" DockPanel.Dock="Right" VerticalAlignment="Center" Content="Retry" Click="RetryCovers_Click"/>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Text="Retry missing covers" Style="{StaticResource CardTitle}"/>
+                                        <TextBlock Text="Looks again for games without a cover" Style="{StaticResource CardHint}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource Card}">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Left" Style="{StaticResource RowIcon}" Text="&#xED1A;"/>
+                            <ui:ToggleSwitch x:Name="HiddenToggle" DockPanel.Dock="Right" VerticalAlignment="Center" Click="HiddenToggle_Click"/>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock Text="Show hidden games" Style="{StaticResource CardTitle}"/>
+                                <TextBlock Text="Games hidden from the right-click menu" Style="{StaticResource CardHint}"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </Border>
+                    <Border Style="{StaticResource Group}">
+                        <StackPanel>
+                            <Button Style="{StaticResource ExpHeader}" Tag="AddBody" Click="Expander_Click">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Left" Style="{StaticResource RowIcon}" Text="&#xE710;"/>
+                                    <TextBlock DockPanel.Dock="Right" FontFamily="{StaticResource IconFont}" FontSize="12" Text="&#xE70D;" VerticalAlignment="Center" Margin="12,0,0,0" RenderTransformOrigin="0.5,0.5">
+                                        <TextBlock.RenderTransform><RotateTransform/></TextBlock.RenderTransform>
+                                    </TextBlock>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="Add a game" Style="{StaticResource CardTitle}"/>
+                                        <TextBlock Text="A program, a shortcut or an address" Style="{StaticResource CardHint}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Button>
+                            <Border x:Name="AddBody" Visibility="Collapsed" ClipToBounds="True">
+                                <StackPanel>
+                            <Border Style="{StaticResource SubRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                        <TextBlock Text="Location" Style="{StaticResource CardTitle}"/>
+                                    </StackPanel>
+                                    <DockPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <ui:Button DockPanel.Dock="Right" Content="Browse…" Margin="6,0,0,0" Click="Browse_Click"/>
+                                        <ui:TextBox x:Name="AddPath" PlaceholderText="Path or steam://…"/>
+                                    </DockPanel>
+                                </Grid>
+                            </Border>
+                            <Border Style="{StaticResource SubRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                        <TextBlock Text="Name" Style="{StaticResource CardTitle}"/>
+                                    </StackPanel>
+                                    <ui:TextBox x:Name="AddName" Grid.Column="1" VerticalAlignment="Center" PlaceholderText="Game name"/>
+                                </Grid>
+                            </Border>
+                            <Border Style="{StaticResource SubRow}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                        <TextBlock Text="Arguments" Style="{StaticResource CardTitle}"/>
+                                        <TextBlock Text="Optional" Style="{StaticResource CardHint}"/>
+                                    </StackPanel>
+                                    <ui:TextBox x:Name="AddArgs" Grid.Column="1" VerticalAlignment="Center" PlaceholderText="e.g. -fullscreen"/>
+                                </Grid>
+                            </Border>
+                            <Border Style="{StaticResource SubRow}">
+                                <DockPanel>
+                                    <ui:Button DockPanel.Dock="Right" VerticalAlignment="Center" Content="Add game" Click="AddGame_Click" Appearance="Primary"/>
+                                    <TextBlock x:Name="AddStatus" Style="{StaticResource CardHint}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                </DockPanel>
+                            </Border>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource Group}" Margin="0,4,0,0">
+                        <StackPanel>
+                            <Button Style="{StaticResource ExpHeader}" Tag="AboutBody" Click="Expander_Click">
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Left" Style="{StaticResource RowIcon}" Text="&#xE946;"/>
+                                    <TextBlock DockPanel.Dock="Right" FontFamily="{StaticResource IconFont}" FontSize="12" Text="&#xE70D;" VerticalAlignment="Center" Margin="12,0,0,0" RenderTransformOrigin="0.5,0.5">
+                                        <TextBlock.RenderTransform><RotateTransform/></TextBlock.RenderTransform>
+                                    </TextBlock>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="About" Style="{StaticResource CardTitle}"/>
+                                        <TextBlock Text="Version and credits" Style="{StaticResource CardHint}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Button>
+                            <Border x:Name="AboutBody" Visibility="Collapsed" ClipToBounds="True">
+                                <StackPanel>
+                                    <Border Style="{StaticResource SubRow}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="96"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="Version" Style="{StaticResource CardTitle}" VerticalAlignment="Top"/>
+                                            <StackPanel Grid.Column="1">
+                                                <TextBlock x:Name="AboutVersion" Style="{StaticResource CardTitle}"/>
+                                                <TextBlock x:Name="AboutBuild" Style="{StaticResource CardHint}"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                    <Border Style="{StaticResource SubRow}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="96"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="Credits" Style="{StaticResource CardTitle}" VerticalAlignment="Top"/>
+                                            <StackPanel Grid.Column="1">
+                                                <TextBlock Text="Covers from SteamGridDB and Steam" Style="{StaticResource CardHint}" TextWrapping="Wrap"/>
+                                                <TextBlock Text="Store names and logos belong to their owners" Style="{StaticResource CardHint}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- ============ SET COVER ============ -->
+        <Grid x:Name="CoverLayer" Visibility="Collapsed">
+            <Grid.RenderTransform><TranslateTransform x:Name="CovShift"/></Grid.RenderTransform>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="56"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <DockPanel Grid.Row="0" Margin="10,0,16,0" VerticalAlignment="Center">
+                <Button Style="{StaticResource IconBtn}" ToolTip="Back" Click="CoverBack_Click">
+                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE72B;"/>
+                </Button>
+                <TextBlock x:Name="CoverGameName" VerticalAlignment="Center" Margin="10,0,0,0" FontSize="20" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+            <ScrollViewer x:Name="CoverScroller" Grid.Row="1" Style="{StaticResource BarlessScroller}" VerticalScrollBarVisibility="Hidden"
+                          HorizontalScrollBarVisibility="Disabled" CanContentScroll="False">
+                <ItemsControl x:Name="CoverChoices" Margin="13,4,13,16" Focusable="False">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate><UniformGrid Columns="3"/></ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Button Style="{StaticResource ChoiceBtn}" Margin="5" HorizontalAlignment="Center" Click="CoverChoice_Click">
+                                <Grid Width="132" Height="198">
+                                    <Border CornerRadius="8" Background="{DynamicResource OL.Card}"/>
+                                    <Border CornerRadius="8">
+                                        <Border.Background><ImageBrush ImageSource="{Binding Thumb}" Stretch="UniformToFill"/></Border.Background>
+                                    </Border>
+                                    <Border CornerRadius="8" Background="#99000000" Visibility="{Binding Busy, Converter={StaticResource BoolVis}}">
+                                        <ui:ProgressRing IsIndeterminate="True" Width="32" Height="32"/>
+                                    </Border>
+                                </Grid>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+            <TextBlock x:Name="CoverStatus" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                       TextWrapping="Wrap" Margin="32,0" Foreground="{DynamicResource OL.TextDim}"/>
+        </Grid>
+    </Grid>
+    </Grid>
+</Window>
