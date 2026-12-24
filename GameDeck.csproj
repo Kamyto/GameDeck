@@ -18,7 +18,8 @@
     <Version>1.0.0</Version>
     <Product>Game Deck</Product>
     <AssemblyTitle>Game Deck</AssemblyTitle>
-    <Company>Federico</Company>
+    <Company>Vaiiya</Company>
+    <Copyright>© 2026 Vaiiya</Copyright>
     <NoWarn>$(NoWarn);WFO0003</NoWarn>
     <PublishSingleFile>true</PublishSingleFile>
     <ApplicationIcon>app.ico</ApplicationIcon>
