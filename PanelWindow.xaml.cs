@@ -16,7 +16,6 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
-using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 
@@ -31,8 +30,8 @@ namespace GameDeck
         Tab _tab = Tab.Library;
         string _query = "";          // search text (empty = all games)
         bool _searchOpen;
-        bool _inCovers;
-        DateTime _hiddenAt;
+        bool _inCovers, _inRename;
+        long _hiddenAt;              // Environment.TickCount64: not touched by changes of the PC clock
         bool _modal;                 // a Windows dialog is open: don't auto-hide
         bool _inSettings;
         string _keyOnEnter;
@@ -66,7 +65,10 @@ namespace GameDeck
             {
                 if (e.Key != Key.Escape) return;
                 if (_menu != null) CloseMenu();
-                else if (_inCovers) CloseCovers(true);
+                else if (ThemeBox.IsDropDownOpen) ThemeBox.IsDropDownOpen = false;
+                else if (_inRename) CloseRename(true);
+                else if (_inCovers) { if (CoverSearch.Text.Length > 0) CoverSearch.Text = ""; else CloseCovers(true); }
+                else if (_inApps) { if (AppsSearch.Text.Length > 0) AppsSearch.Text = ""; else CloseApps(true); }
                 else if (_inSettings) ShowLibrary(true);
                 else if (_searchOpen) CloseSearch();
                 else HidePanel();
@@ -75,8 +77,17 @@ namespace GameDeck
             // typing anywhere in the library opens the search with that text (no need to click the lens)
             PreviewTextInput += (s, e) =>
             {
-                if (_inSettings || _inCovers || _menu != null || SearchText.IsKeyboardFocusWithin) return;
-                if (string.IsNullOrEmpty(e.Text) || char.IsControl(e.Text[0]) || char.IsWhiteSpace(e.Text[0])) return;
+                if (_menu != null || string.IsNullOrEmpty(e.Text) || char.IsControl(e.Text[0]) || char.IsWhiteSpace(e.Text[0])) return;
+                var field = _inApps ? AppsSearch : _inCovers ? CoverSearch : null;   // the same in the pages with a search
+                if (field != null && !field.IsKeyboardFocusWithin)
+                {
+                    field.Text += e.Text;
+                    field.CaretIndex = field.Text.Length;
+                    Keyboard.Focus(field);
+                    e.Handled = true;
+                    return;
+                }
+                if (_inSettings || _inCovers || _inRename || SearchText.IsKeyboardFocusWithin) return;
                 OpenSearch();
                 SearchText.Text = e.Text;
                 SearchText.CaretIndex = SearchText.Text.Length;
@@ -87,10 +98,11 @@ namespace GameDeck
             // while the grid scrolls, the 3D card follows its tile even if the mouse is still
             Games.Loaded += (s, e) =>
             {
-                if (Scroller != null) Scroller.ScrollChanged += (s2, e2) => { if (_t3d?.Active == true) _t3d.Update(_tiltNow, _zoomNow, _alphaNow); };
+                if (Scroller != null) Scroller.ScrollChanged += (s2, e2) => FollowScroll();
             };
             SmoothScroll.Attach(SettingsScroller);
             SmoothScroll.Attach(CoverScroller);
+            SmoothScroll.Attach(RenameScroller);
             // cards fade out under the "Settings" title instead of being cut, only once the page is scrolled
             var fade = new LinearGradientBrush { MappingMode = BrushMappingMode.Absolute, StartPoint = new Point(0, 0), EndPoint = new Point(0, 18) };
             fade.GradientStops.Add(new GradientStop(Colors.Transparent, 0));
@@ -98,10 +110,9 @@ namespace GameDeck
             fade.Freeze();
             SettingsScroller.ScrollChanged += (s, e) => SettingsScroller.OpacityMask = SettingsScroller.VerticalOffset > 0.5 ? fade : null;
 
-            Library.Changed += () => Dispatcher.BeginInvoke(new Action(() => Refresh(keepScroll: true)));
+            Library.Changed += () => Dispatcher.BeginInvoke(new Action(LibraryChanged));
             Library.ScanStateChanged += () => Dispatcher.BeginInvoke(new Action(UpdateScanState));
             Theme.Changed += ApplyBackdrop;
-            WatchTintFile();
 
             UpdateTabs();
             Refresh(false);
@@ -111,16 +122,14 @@ namespace GameDeck
         {
             if (_hwnd == IntPtr.Zero) return;
             // Windows 11: the system acrylic of the tray flyouts; older Windows: legacy acrylic
-            const string material = "Acrylic";   // the panel is a flyout: acrylic, as Windows uses for flyouts
-            if (Native.SystemBackdropSupported && Native.EnableSystemAcrylic(_hwnd, Theme.IsDark, material))
+            if (Native.SystemBackdropSupported && Native.EnableSystemAcrylic(_hwnd, Theme.IsDark))
             {
                 Background = Brushes.Transparent;
                 // Apps only get the thin acrylic of menus; the taskbar and Quick Settings use a denser one.
-                // Acrylic is made to look like them with a tint over it (matched on screen against the taskbar).
-                // Mica and Mica Alt stay exactly as Windows draws them.
-                Tint.Background = material == "Acrylic" ? new SolidColorBrush(TaskbarTint(Theme.IsDark)) : null;
+                // Acrylic is made to look like them with a tint over it (matched on screen against the PowerToys Quick Access flyout)
+                Tint.Background = new SolidColorBrush(Theme.IsDark ? Color.FromArgb(0x87, 0x10, 0x10, 0x10) : Color.FromArgb(0xB3, 0xF3, 0xF3, 0xF3));
             }
-            else if (Native.EnableAcrylic(_hwnd, Theme.AcrylicTint, Theme.IsDark) && (Tint.Background = null) == null)
+            else if (Native.EnableAcrylic(_hwnd, Theme.AcrylicTint, Theme.IsDark))
                 Background = Brushes.Transparent;
             else
             {
@@ -129,49 +138,12 @@ namespace GameDeck
             }
         }
 
-        static readonly Color DarkTaskbarTint = Color.FromArgb(0x87, 0x10, 0x10, 0x10);   // matched against the PowerToys Quick Access flyout
-        static readonly Color LightTaskbarTint = Color.FromArgb(0xB3, 0xF3, 0xF3, 0xF3);
-
-        static Color TaskbarTint(bool dark)
-        {
-            // test copies can try other values live from tint.txt next to the exe ("dark=AARRGGBB", "light=AARRGGBB")
-            if (Log.Enabled)
-                try
-                {
-                    var f = System.IO.Path.Combine(AppContext.BaseDirectory, "tint.txt");
-                    if (System.IO.File.Exists(f))
-                        foreach (var line in System.IO.File.ReadAllLines(f))
-                        {
-                            var kv = line.Split('=', 2);
-                            if (kv.Length == 2 && kv[0].Trim() == (dark ? "dark" : "light"))
-                            {
-                                uint v = Convert.ToUInt32(kv[1].Trim(), 16);
-                                return Color.FromArgb((byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v);
-                            }
-                        }
-                }
-                catch { }
-            return dark ? DarkTaskbarTint : LightTaskbarTint;
-        }
-
-        System.IO.FileSystemWatcher _tintWatch;
-
-        void WatchTintFile()
-        {
-            if (!Log.Enabled) return;
-            _tintWatch = new System.IO.FileSystemWatcher(AppContext.BaseDirectory, "tint.txt");
-            System.IO.FileSystemEventHandler h = (s, e) => Dispatcher.BeginInvoke(new Action(ApplyBackdrop));
-            _tintWatch.Created += h;
-            _tintWatch.Changed += h;
-            _tintWatch.EnableRaisingEvents = true;
-        }
-
         // ---------------- show / hide ----------------
 
         // Tray click; a click right after the panel auto-hid (the click outside was on the icon) just closes it
         public void Toggle()
         {
-            if (_hiding || (DateTime.Now - _hiddenAt).TotalMilliseconds < 300) return;
+            if (_hiding || Environment.TickCount64 - _hiddenAt < 300) return;
             if (IsVisible) { HidePanel(); return; }
             ShowPanel();
         }
@@ -183,9 +155,11 @@ namespace GameDeck
             App.CancelTrim();
             if (Library.Scanning) Dispatcher.BeginInvoke(new Action(UpdateScanState), DispatcherPriority.Background);
             _hiding = false;
+            if (_refreshPending) LibraryChanged();
             if (!IsVisible)
             {
                 ScrollTop();   // every opening starts from the top of the list
+                ThumbCache.SetDpiScale(Native.PrimaryDpiScale());   // the display scaling can change while the app runs
                 var wa = SystemParameters.WorkArea;
                 Left = wa.Right - Width - 12;
                 _taskbarTop = wa.Top > 0;
@@ -217,7 +191,7 @@ namespace GameDeck
         public void HidePanel(bool animated = true)
         {
             if (!IsVisible || _hiding) return;
-            _hiddenAt = DateTime.Now;
+            _hiddenAt = Environment.TickCount64;
             if (!animated) { FinishHide(); return; }
             _hiding = true;
             var d = TimeSpan.FromMilliseconds(130);
@@ -233,16 +207,19 @@ namespace GameDeck
             _hiding = false;
             CloseMenu();
             Hide();
-            SpinRotate.BeginAnimation(RotateTransform.AngleProperty, null);   // no animation ticking while hidden
+            StopSpin();   // no animation ticking while hidden
             App.ScheduleTrim();
             Root.BeginAnimation(OpacityProperty, null);
             Root.Opacity = 1;
             OpenSlide.BeginAnimation(TranslateTransform.YProperty, null);
             OpenSlide.Y = 0;
             EndTilt();
+            if (_inApps) CloseApps(false);
             if (_inSettings) ShowLibrary(false);
             if (_inCovers) CloseCovers(false);
+            if (_inRename) CloseRename(false);
             CloseSearch();
+            if (_refreshPending) LibraryChanged();
         }
 
         // ---------------- library content ----------------
@@ -260,6 +237,17 @@ namespace GameDeck
             !string.IsNullOrEmpty(name) && System.Globalization.CultureInfo.InvariantCulture.CompareInfo.IndexOf(
                 name, query.Trim(), System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.IgnoreNonSpace) >= 0;
 
+        bool _refreshPending;
+
+        // While the panel fades out the grid stays as it is: rebuilding it then made the fade jerk and the covers
+        // jump (a started game goes first). It is updated as soon as the panel is hidden.
+        void LibraryChanged()
+        {
+            _refreshPending = _hiding;
+            if (!_hiding) Refresh(keepScroll: true);
+        }
+
+        // _shown is always what the grid shows: nothing is rebuilt if the new list is the same
         void Refresh(bool keepScroll)
         {
             var result = CurrentList();
@@ -268,7 +256,7 @@ namespace GameDeck
             double offset = keepScroll ? Scroller?.VerticalOffset ?? 0 : 0;
             EndTilt();   // the tiles are about to be replaced: the hovered card goes with them
             _shown = result;
-            Games.ItemsSource = result.Chunk(3).ToList();
+            Games.ItemsSource = result.Chunk(3).Select(row => { Array.Resize(ref row, 3); return row; }).ToList();   // rows of three, the last one with gaps
             if (keepScroll && offset > 0)
             {
                 Games.UpdateLayout();
@@ -307,7 +295,6 @@ namespace GameDeck
             var snap = IsVisible ? Snapshot(GridHost) : null;
             _tab = t;
             UpdateTabs();
-            _shown = new List<Game>(); // force rebuild
             Refresh(false);
             ScrollTop();
             if (snap == null) return;
@@ -347,18 +334,30 @@ namespace GameDeck
 
         void UpdateScanState()
         {
+            StopSpin();
             if (Library.Scanning && IsVisible)
             {
-                SpinRotate.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1)) { RepeatBehavior = RepeatBehavior.Forever });
+                _spin = new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1)) { RepeatBehavior = RepeatBehavior.Forever }.CreateClock();
+                SpinRotate.ApplyAnimationClock(RotateTransform.AngleProperty, _spin);
                 RescanBtn.ToolTip = "Scanning…";
             }
             else
             {
-                SpinRotate.BeginAnimation(RotateTransform.AngleProperty, null);
                 SpinRotate.Angle = 0;
                 RescanBtn.ToolTip = "Rescan stores";
             }
-            Refresh(true);
+            LibraryChanged();
+        }
+
+        AnimationClock _spin;
+
+        // An endless animation that is only detached goes on in the background until the memory is cleaned up:
+        // it has to be stopped through its clock
+        void StopSpin()
+        {
+            _spin?.Controller?.Remove();
+            _spin = null;
+            SpinRotate.ApplyAnimationClock(RotateTransform.AngleProperty, null);
         }
 
         // ---------------- library events ----------------
@@ -414,7 +413,6 @@ namespace GameDeck
             UpdateSearchHints();
             if (_query == SearchText.Text) return;
             _query = SearchText.Text;
-            _shown = new List<Game>();
             Refresh(false);
             ScrollTop();
             if (_query.Length == 0 && _searchOpen) CloseSearch();   // everything deleted: the search folds away
@@ -454,34 +452,64 @@ namespace GameDeck
         CancellationTokenSource _coverCts;
         bool _coverSaving;
 
-        async void ShowCovers(Game g)
+        void ShowCovers(Game g)
         {
             EndTilt();
             CloseMenu();
+            _coverGame = null;             // (emptying the field must not start a search)
+            CoverSearch.Text = "";
             _coverGame = g;
-            _coverCts?.Cancel();
-            _coverCts = new CancellationTokenSource();
-            var ct = _coverCts.Token;
-            _coverSaving = false;
-            CoverGameName.Text = g.Name;
-            CoverChoices.ItemsSource = null;
-            CoverScroller.ScrollToTop();
-            CoverStatus.Visibility = Visibility.Visible;
+            LoadCovers(null);
 
             if (!_inCovers)
             {
                 _inCovers = true;
                 CoverLayer.Visibility = Visibility.Visible;
-                double w = ActualWidth > 0 ? ActualWidth : Width;
-                Slide(LibShift, 0, -w, true);
-                Slide(CovShift, w, 0, true);
+                SlidePages(LibShift, CovShift, back: false, animated: true);
             }
+        }
+
+        void CoverSearch_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            if (_coverGame != null) LoadCovers(CoverSearch.Text.Trim());
+        }
+
+        void SetCoverTitle(string text)
+        {
+            _coverNote++;                  // a message still in the title goes away
+            CoverGameName.Text = _coverTitle = text;
+        }
+
+        // The covers of the game, or of the one with the name written in the search field
+        async void LoadCovers(string search)
+        {
+            var g = _coverGame;
+            _coverCts?.Cancel();
+            _coverCts = new CancellationTokenSource();
+            var ct = _coverCts.Token;
+            _coverSaving = false;
+            if (!string.IsNullOrEmpty(search))
+                try { await Task.Delay(350, ct); }       // while typing the covers stay as they are
+                catch (OperationCanceledException) { return; }
+            SetCoverTitle(g.Name);
+            CoverChoices.ItemsSource = null;
+            CoverScroller.ScrollToTop();
+            CoverStatus.Visibility = Visibility.Visible;
 
             var key = Library.Data.Settings.SteamGridDbKey;
             CoverStatus.Text = "Looking for covers…";
             List<Covers.Choice> found;
-            try { found = await Covers.ListChoices(g, key, ct); }
-            catch (OperationCanceledException) { return; }
+            try
+            {
+                if (string.IsNullOrEmpty(search)) found = await Covers.ListChoices(g, key, ct);
+                else if (string.IsNullOrWhiteSpace(key)) found = new();
+                else
+                {
+                    (var game, found) = await Covers.SearchChoices(search, key, ct);
+                    if (game != null && !ct.IsCancellationRequested) SetCoverTitle(game.Name);      // whose covers these are
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }   // (a timeout isn't: it goes below)
             catch { found = null; }
             if (ct.IsCancellationRequested) return;
             if (found == null) { CoverStatus.Text = "Couldn't reach SteamGridDB\nCheck your connection or your key"; return; }
@@ -506,18 +534,7 @@ namespace GameDeck
                 try
                 {
                     var bytes = await Covers.Download(it.Source.ThumbUrl, ct);
-                    var bmp = await Task.Run(() =>
-                    {
-                        var b = new BitmapImage();
-                        b.BeginInit();
-                        b.CacheOption = BitmapCacheOption.OnLoad;
-                        b.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-                        b.DecodePixelWidth = px;
-                        b.StreamSource = new MemoryStream(bytes);
-                        b.EndInit();
-                        b.Freeze();
-                        return b;
-                    }, ct);
+                    var bmp = await Task.Run(() => ThumbCache.Decode(bytes, px), ct);
                     if (!ct.IsCancellationRequested) it.Thumb = bmp;
                 }
                 catch { }
@@ -536,22 +553,33 @@ namespace GameDeck
             try
             {
                 var path = await Covers.SaveChoice(g, choice.Source.Url, ct);
-                var old = g.CustomCover ? g.CoverPath : null;
+                var old = g.CoverPath;
                 g.NoCoverFound = false;
                 g.CustomCover = true;
                 g.CoverPath = path;
                 Library.Save();
-                if (old != null && !string.Equals(old, path, StringComparison.OrdinalIgnoreCase))
-                    try { File.Delete(old); } catch { }
+                Library.DropCover(old, path);
                 CloseCovers(true);
             }
-            catch (OperationCanceledException) { }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             catch
             {
                 choice.Busy = false;
-                CoverStatus.Text = "Download failed, try another cover";
+                ShowCoverNote("Download failed, try another cover");
             }
             finally { _coverSaving = false; }
+        }
+
+        int _coverNote;
+        string _coverTitle;
+
+        // A message in the title of the page for three seconds, then the title again
+        async void ShowCoverNote(string text)
+        {
+            int n = ++_coverNote;
+            CoverGameName.Text = text;
+            await Task.Delay(3000);
+            if (n == _coverNote) CoverGameName.Text = _coverTitle;
         }
 
         void CoverBack_Click(object sender, RoutedEventArgs e) => CloseCovers(true);
@@ -561,9 +589,7 @@ namespace GameDeck
             if (!_inCovers) return;
             _inCovers = false;
             _coverCts?.Cancel();
-            double w = ActualWidth > 0 ? ActualWidth : Width;
-            Slide(LibShift, -w, 0, animated);
-            Slide(CovShift, 0, w, animated, () =>
+            SlidePages(LibShift, CovShift, back: true, animated, () =>
             {
                 if (_inCovers) return;
                 CoverLayer.Visibility = Visibility.Collapsed;
@@ -571,14 +597,101 @@ namespace GameDeck
             });
         }
 
+        // ---------------- "Rename": a name of one's own, or the one of a game of SteamGridDB (with its cover) ----------------
+
+        Game _renameGame;
+        CancellationTokenSource _renameCts;
+
+        void ShowRename(Game g)
+        {
+            EndTilt();
+            CloseMenu();
+            _renameGame = g;
+            _inRename = true;
+            RenameGames.ItemsSource = null;
+            RenameReset.Visibility = g.OriginalName != null ? Visibility.Visible : Visibility.Collapsed;
+            RenameResetText.Text = $"Back to “{g.OriginalName}”";
+            RenameBox.Text = "";
+            RenameBox.Text = g.Name;       // (always a change: it starts the search)
+            RenameScroller.ScrollToTop();
+            RenameLayer.Visibility = Visibility.Visible;
+            SlidePages(LibShift, RenShift, back: false, animated: true);
+            RenameBox.SelectAll();
+            Dispatcher.BeginInvoke(new Action(() => Keyboard.Focus(RenameBox)), DispatcherPriority.Input);
+        }
+
+        async void RenameBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            var name = RenameBox.Text.Trim();
+            RenameUse.Visibility = name.Length > 0 && name != _renameGame?.Name ? Visibility.Visible : Visibility.Collapsed;
+            RenameUseText.Text = $"Use “{name}”";
+            _renameCts?.Cancel();
+            _renameCts = new CancellationTokenSource();
+            var ct = _renameCts.Token;
+            if (name.Length == 0) { RenameGames.ItemsSource = null; RenameStatus.Text = "Write a name to see the games"; return; }
+            var key = Library.Data.Settings.SteamGridDbKey;
+            if (string.IsNullOrWhiteSpace(key)) { RenameStatus.Text = "Add your SteamGridDB API key in Settings to see the games"; return; }
+            if (RenameGames.ItemsSource == null) RenameStatus.Text = "Looking for games…";
+            try
+            {
+                await Task.Delay(250, ct);
+                var games = await Covers.FindGames(name, key, ct);
+                if (ct.IsCancellationRequested) return;
+                RenameGames.ItemsSource = games.Take(15).ToList();
+                RenameStatus.Text = games.Count == 0 ? "No game with this name" : "";
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch
+            {
+                if (ct.IsCancellationRequested) return;
+                RenameGames.ItemsSource = null;
+                RenameStatus.Text = "Couldn't reach SteamGridDB. Check your connection or your key";
+            }
+        }
+
+        void RenameBox_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter || RenameBox.Text.Trim().Length == 0) return;
+            e.Handled = true;
+            if (RenameUse.Visibility == Visibility.Visible) Rename(RenameBox.Text.Trim(), null);
+            else CloseRename(true);        // the name is the same as before
+        }
+
+        void RenameUse_Click(object sender, RoutedEventArgs e) => Rename(RenameBox.Text.Trim(), null);
+        void RenameReset_Click(object sender, RoutedEventArgs e) => Rename(_renameGame.OriginalName, null);
+        void RenameGame_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is Covers.Known game) Rename(game.Name, game.Id);
+        }
+
+        void Rename(string name, string gameId)
+        {
+            if (!_inRename || string.IsNullOrWhiteSpace(name)) return;
+            Library.Rename(_renameGame, name, gameId);
+            CloseRename(true);
+        }
+
+        void RenameBack_Click(object sender, RoutedEventArgs e) => CloseRename(true);
+
+        void CloseRename(bool animated)
+        {
+            if (!_inRename) return;
+            _inRename = false;
+            _renameCts?.Cancel();
+            SlidePages(LibShift, RenShift, back: true, animated, () =>
+            {
+                if (_inRename) return;
+                RenameLayer.Visibility = Visibility.Collapsed;
+                RenameGames.ItemsSource = null;
+            });
+        }
+
         // ---------------- in-panel menus (Popup: the panel stays active, a click outside closes it) ----------------
 
         Popup _menu;
-        DateTime _menuClosedAt;
 
-        // Menus are placed by hand inside the panel (popup relative to the window):
-        // above a bar button, right-aligned to it, or at the mouse, flipped left/up when it would leave the panel.
-        void ShowMenu(List<MenuEntry> items, FrameworkElement anchor, Point? mouse = null)
+        // Placed by hand inside the panel (popup relative to the window): at the mouse, flipped left/up when it would leave it
+        void ShowMenu(List<MenuEntry> items, Point mouse)
         {
             CloseMenu();
             var content = MenuFlyout.Build(items, entry => { CloseMenu(); entry.Act?.Invoke(); });
@@ -587,25 +700,15 @@ namespace GameDeck
                 Child = content, AllowsTransparency = true, StaysOpen = false, PopupAnimation = PopupAnimation.None,
                 PlacementTarget = this, Placement = PlacementMode.Relative
             };
-            bool above = mouse == null;
+            bool above = false;
             void Place()
             {
                 var m = content.Margin;                       // transparent room for the shadow
                 double w = content.ActualWidth > 0 ? content.ActualWidth : content.DesiredSize.Width - m.Left - m.Right;
                 double h = content.ActualHeight > 0 ? content.ActualHeight : content.DesiredSize.Height - m.Top - m.Bottom;
-                double x, y;                                  // top-left of the visible menu, in panel coordinates
-                if (mouse is Point pt)
-                {
-                    x = pt.X + 2; y = pt.Y + 2;
-                    if (x + w > ActualWidth - 6) x = pt.X - 2 - w;
-                    if (y + h > ActualHeight - 6) { y = pt.Y - 2 - h; above = true; }
-                }
-                else
-                {
-                    var r = anchor.TransformToVisual(this).TransformBounds(new Rect(0, 0, anchor.ActualWidth, anchor.ActualHeight));
-                    x = r.Right - w;
-                    y = r.Top - 4 - h;
-                }
+                double x = mouse.X + 2, y = mouse.Y + 2;      // top-left of the visible menu, in panel coordinates
+                if (x + w > ActualWidth - 6) x = mouse.X - 2 - w;
+                if (y + h > ActualHeight - 6) { y = mouse.Y - 2 - h; above = true; }
                 x = Math.Max(6, Math.Min(x, ActualWidth - 6 - w));
                 y = Math.Max(6, y);
                 popup.HorizontalOffset = x - m.Left;
@@ -614,7 +717,7 @@ namespace GameDeck
             content.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             Place();
             popup.Opened += (s, e) => { Log.W("Menu opened"); content.UpdateLayout(); Place(); };
-            popup.Closed += (s, e) => { Log.W("Menu closed"); if (_menu == popup) _menu = null; _menuClosedAt = DateTime.Now; };
+            popup.Closed += (s, e) => { Log.W("Menu closed"); if (_menu == popup) _menu = null; };
             _menu = popup;
             popup.IsOpen = true;
             MenuFlyout.AnimateIn(content, above);
@@ -633,12 +736,13 @@ namespace GameDeck
             if ((sender as FrameworkElement)?.DataContext is Game g) Play(g);
         }
 
-        void Play(Game g)
+        async void Play(Game g)
         {
+            if (_hiding) return;   // the second click of a double click: the game is already starting
             try
             {
                 HidePanel();
-                Library.Launch(g);
+                await Library.LaunchAsync(g);
             }
             catch (Exception ex)
             {
@@ -656,22 +760,47 @@ namespace GameDeck
                 new MenuEntry { Text = "Play", Glyph = "\uE768", Act = () => Play(g) },
                 new MenuEntry { Text = g.IsFavorite ? "Remove from favorites" : "Add to favorites", Glyph = g.IsFavorite ? "\uE735" : "\uE734", Act = () => Library.ToggleFavorite(g) },
                 new MenuEntry { Text = "Open install folder", Glyph = "\uE838",
-                                Enabled = !string.IsNullOrEmpty(g.InstallDir) && Directory.Exists(g.InstallDir),
-                                Act = () => { HidePanel(); Process.Start(new ProcessStartInfo("explorer.exe", $"\"{g.InstallDir}\"")); } },
+                                Enabled = !string.IsNullOrEmpty(g.InstallDir) && FolderExists(g.InstallDir),
+                                Act = () => { HidePanel(); Open(new ProcessStartInfo("explorer.exe", $"\"{g.InstallDir}\"")); } },
                 new MenuEntry { Text = "Set cover", Glyph = "\uE8B9", Act = () => ShowCovers(g) },
+                new MenuEntry { Text = "Rename", Glyph = "\uE8AC", Act = () => ShowRename(g) },
                 null,
                 new MenuEntry { Text = hidden ? "Show in library" : "Hide from library", Glyph = hidden ? "\uE7B3" : "\uED1A", Act = () => Library.ToggleHidden(g) }
             };
             if (g.Manual) items.Add(new MenuEntry { Text = "Remove", Glyph = "\uE74D", Act = () => Library.Remove(g) });
-            ShowMenu(items, null, e.GetPosition(this));
+            ShowMenu(items, e.GetPosition(this));
+        }
+
+        // Opens a folder or a web page while the panel closes, without making it wait
+        static async void Open(ProcessStartInfo what)
+        {
+            Native.AllowForeground();
+            await Task.Run(() => { using var started = Process.Start(what); });
+        }
+
+        // A disk that is asleep or a network folder that is gone can take seconds to answer: the menu doesn't wait for it
+        static bool FolderExists(string path)
+        {
+            var check = Task.Run(() => Directory.Exists(path));
+            return !check.Wait(150) || check.Result;
         }
 
         // ---------------- hover: the cover tilts in 3D toward the mouse (see DCompTilt) ----------------
 
-        Button _tiltTile;          // tile under the mouse, or just left and easing back
-        bool _tiltOver;            // the mouse is on it
-        Vector _tiltTarget, _tiltNow;
-        double _zoomNow = 1, _alphaNow;
+        // A lifted cover: the one under the mouse, or one just left that is easing back
+        sealed class Lift
+        {
+            public Button Tile;
+            public object Game;                           // what the tile showed when it was lifted
+            public DCompTilt.Card Card;
+            public Vector Target, Now;
+            public double Zoom = 1, Alpha, Opacity = 1;   // Alpha: of the shadow
+            public int Shown;                             // frames since the tile is visible again under the card
+            public TimeSpan ShownAt;
+        }
+
+        readonly List<Lift> _lifts = new();
+        Lift _lift;                // the one under the mouse, or null
         bool _tiltHooked;
         TimeSpan _tiltLast;
         DCompTilt _t3d;
@@ -683,7 +812,7 @@ namespace GameDeck
         {
             if (_t3d != null && !_t3d.Broken) return _t3d;
             // after an error (e.g. the graphics driver restarted) it is made again, at most 3 times
-            if (_t3d != null) { _t3d.Dispose(); _t3d = null; if (++_dcompErrors >= 3) _dcompFailed = true; }
+            if (_t3d != null) { EndTilt(); _t3d.Dispose(); _t3d = null; if (++_dcompErrors >= 3) _dcompFailed = true; }
             if (_dcompFailed) return null;
             try
             {
@@ -727,19 +856,27 @@ namespace GameDeck
         {
             if (sender is not Button b || b.Content is not FrameworkElement content) return;
             var r = TiltRenderer();
-            if (Log.Enabled) Log.W($"Hover enter {(b.DataContext as Game)?.Name} renderer={(r != null)} same={_tiltTile == b}");
+            var l = _lifts.Find(x => x.Tile == b);
+            if (Log.Enabled) Log.W($"Hover enter {(b.DataContext as Game)?.Name} renderer={(r != null)} same={l != null}");
             if (r == null) return;   // no 3D here: the template zoom alone
-            if (_tiltTile != b)
+            if (l == null)
             {
-                r.End();
-                _tiltTile = b;
-                _tiltNow = new Vector();
-                _zoomNow = 1;
-                _alphaNow = 0;
-                r.Begin(content, content);
+                _lift = null;
+                var card = r.Begin(content, content);
+                if (card == null) return;
+                _lifts.Add(l = new Lift { Tile = b, Game = b.DataContext, Card = card });
             }
-            _tiltOver = true;
-            _tiltTarget = TiltVector(b, e);
+            else if (l.Shown > 0)
+            {
+                // back on it while the card was giving way to the tile: the card takes over again
+                l.Shown = 0;
+                l.Opacity = 1;
+                if (!r.Update(l.Card, l.Now, l.Zoom, l.Alpha, 1)) { _lifts.Remove(l); return; }
+                r.Show();
+                DCompTilt.ShowTile(l.Card, false);
+            }
+            _lift = l;
+            l.Target = TiltVector(b, e);
             HookTilt();
         }
 
@@ -761,17 +898,17 @@ namespace GameDeck
 
         void Tile_MouseMove(object sender, MouseEventArgs e)
         {
-            if (sender != _tiltTile || !_tiltOver) return;
+            if (_lift == null || sender != _lift.Tile) return;
             var t = TiltVector((Button)sender, e);
-            if ((t - _tiltTarget).Length < 0.002) return;
-            _tiltTarget = t;
+            if ((t - _lift.Target).Length < 0.002) return;
+            _lift.Target = t;
             HookTilt();
         }
 
         void Tile_MouseLeave(object sender, MouseEventArgs e)
         {
-            if (sender != _tiltTile) return;
-            _tiltOver = false;   // eases back flat, then the tile shows again
+            if (_lift == null || sender != _lift.Tile) return;
+            _lift = null;   // eases back flat, then the tile shows again
             HookTilt();
         }
 
@@ -786,31 +923,73 @@ namespace GameDeck
         // Eases toward the mouse every frame, only while a tile is hovered or settling back
         void TiltFrame(object sender, EventArgs e)
         {
-            if (_tiltTile == null || _t3d == null || !_t3d.Active) { UnhookTilt(); return; }
+            if (_t3d == null || _t3d.Broken || _lifts.Count == 0) { EndTilt(); return; }
             // time-based easing: same feel at 60, 120 or 144 Hz
             var now = ((RenderingEventArgs)e).RenderingTime;
             if (now == _tiltLast) return;
             double dt = _tiltLast == TimeSpan.Zero ? 1 / 60.0 : Math.Clamp((now - _tiltLast).TotalSeconds, 0, 0.05);
             _tiltLast = now;
-            var target = _tiltOver ? _tiltTarget : new Vector();
-            double zoomTarget = _tiltOver ? DCompTilt.HoverZoom : 1, alphaTarget = _tiltOver ? 1 : 0;
-            _tiltNow += (target - _tiltNow) * (1 - Math.Exp(-dt * 13));
-            _zoomNow += (zoomTarget - _zoomNow) * (1 - Math.Exp(-dt * 16));
-            _alphaNow += (alphaTarget - _alphaNow) * (1 - Math.Exp(-dt * 14));
-            bool settled = (target - _tiltNow).Length < 0.003 && Math.Abs(zoomTarget - _zoomNow) < 0.0005 && Math.Abs(alphaTarget - _alphaNow) < 0.003;
-            if (settled) { _tiltNow = target; _zoomNow = zoomTarget; _alphaNow = alphaTarget; }
-            _t3d.Update(_tiltNow, _zoomNow, _alphaNow);
-            if (!settled) return;
-            if (_tiltOver) UnhookTilt();   // at rest under a still mouse: no more frames until it moves
-            else EndTilt();
+            bool moving = false;
+            for (int i = _lifts.Count - 1; i >= 0; i--)
+            {
+                var l = _lifts[i];
+                bool over = l == _lift;
+                var target = over ? l.Target : new Vector();
+                double zoomTarget = over ? DCompTilt.HoverZoom : 1, alphaTarget = over ? 1 : 0;
+                l.Now += (target - l.Now) * (1 - Math.Exp(-dt * 13));
+                l.Zoom += (zoomTarget - l.Zoom) * (1 - Math.Exp(-dt * 16));
+                l.Alpha += (alphaTarget - l.Alpha) * (1 - Math.Exp(-dt * 14));
+                bool settled = (target - l.Now).Length < 0.003 && Math.Abs(zoomTarget - l.Zoom) < 0.0005 && Math.Abs(alphaTarget - l.Alpha) < 0.003;
+                if (settled) { l.Now = target; l.Zoom = zoomTarget; l.Alpha = alphaTarget; }
+                if (!settled || !over) moving = true;
+                if (settled && !over)
+                {
+                    // Flat again: first the tile shows under the card; once it is surely on screen the card fades away
+                    // over it. (Taking the card away at once left an instant with neither of them: the cover blinked.)
+                    if (l.Shown++ == 0) { l.ShownAt = now; DCompTilt.ShowTile(l.Card, true); }
+                    else if (l.Shown > 4 && now - l.ShownAt > TimeSpan.FromMilliseconds(60)) l.Opacity -= dt / 0.08;
+                    if (l.Opacity <= 0) { _t3d.End(l.Card); _lifts.RemoveAt(i); continue; }
+                }
+                if (!UpdateCard(l))
+                {
+                    if (_t3d.Broken) { EndTilt(); return; }
+                    _lifts.RemoveAt(i);   // its tile left the panel
+                    if (over) _lift = null;
+                }
+            }
+            _t3d.Show();
+            if (!moving) UnhookTilt();   // at rest under a still mouse: no more frames until it moves
+        }
+
+        // False: the card is gone. A tile scrolled away comes back with another game: the card doesn't follow it there
+        bool UpdateCard(Lift l)
+        {
+            if (l.Tile.DataContext == l.Game) return _t3d.Update(l.Card, l.Now, l.Zoom, l.Alpha, l.Opacity);
+            _t3d.End(l.Card);
+            return false;
+        }
+
+        // The cards are drawn above the window: they move along with the list
+        void FollowScroll()
+        {
+            if (_lifts.Count == 0) return;
+            for (int i = _lifts.Count - 1; i >= 0; i--)
+            {
+                var l = _lifts[i];
+                if (UpdateCard(l)) continue;
+                if (_t3d.Broken) { EndTilt(); return; }
+                _lifts.RemoveAt(i);
+                if (l == _lift) _lift = null;
+            }
+            _t3d.Show();
         }
 
         void EndTilt()
         {
             UnhookTilt();
             _t3d?.End();
-            _tiltTile = null;
-            _tiltOver = false;
+            _lifts.Clear();
+            _lift = null;
         }
 
         // ---------------- smooth row-snapped scrolling ----------------
@@ -818,6 +997,8 @@ namespace GameDeck
         const double RowHeight = 228;
         ScrollViewer _scrollerCache;
         double _targetOffset;
+        bool _gliding;               // AnimateScrollTo is moving the grid toward _targetOffset
+        int _glide;
         int _wheelAccum;
 
         ScrollViewer Scroller
@@ -846,6 +1027,7 @@ namespace GameDeck
         void ScrollTop()
         {
             BeginAnimation(AnimatedOffsetProperty, null);
+            _gliding = false;
             _targetOffset = 0;
             _wheelAccum = 0;
             Scroller?.ScrollToVerticalOffset(0);
@@ -857,10 +1039,14 @@ namespace GameDeck
             if (sv == null) return;
             target = Math.Max(0, Math.Min(sv.ScrollableHeight, target));
             _targetOffset = target;
-            BeginAnimation(AnimatedOffsetProperty, new DoubleAnimation(sv.VerticalOffset, target, TimeSpan.FromMilliseconds(260))
+            var a = new DoubleAnimation(sv.VerticalOffset, target, TimeSpan.FromMilliseconds(260))
             {
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-            });
+            };
+            int glide = ++_glide;
+            _gliding = true;
+            a.Completed += (s, e) => { if (glide == _glide) _gliding = false; };
+            BeginAnimation(AnimatedOffsetProperty, a);
         }
 
         void Games_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
@@ -872,7 +1058,9 @@ namespace GameDeck
             int steps = _wheelAccum / 120;
             if (steps == 0) return;
             _wheelAccum -= steps * 120;
-            bool animating = Math.Abs(sv.VerticalOffset - _targetOffset) > 0.5;
+            // while it glides, more notches add up from where it is going; otherwise from where the list really is
+            // (the keyboard can have moved it)
+            bool animating = _gliding && Math.Abs(sv.VerticalOffset - _targetOffset) > 0.5;
             double baseRow = Math.Round((animating ? _targetOffset : sv.VerticalOffset) / RowHeight);
             AnimateScrollTo((baseRow - steps) * RowHeight);
         }
@@ -887,9 +1075,7 @@ namespace GameDeck
             LoadSettingsUi();
             SettingsScroller.ScrollToTop();
             SettingsLayer.Visibility = Visibility.Visible;
-            double w = ActualWidth > 0 ? ActualWidth : Width;
-            Slide(LibShift, 0, -w, animated);
-            Slide(SetShift, w, 0, animated);
+            SlidePages(LibShift, SetShift, back: false, animated);
         }
 
         void ShowLibrary(bool animated)
@@ -898,9 +1084,15 @@ namespace GameDeck
             _inSettings = false;
             if (_keyOnEnter != Library.Data.Settings.SteamGridDbKey) _ = Library.FetchCoversAsync();
             Library.Save();
+            SlidePages(LibShift, SetShift, back: true, animated, () => { if (!_inSettings) SettingsLayer.Visibility = Visibility.Collapsed; });
+        }
+
+        // The page on the left leaves and the one on the right comes in; back: the other way round
+        void SlidePages(TranslateTransform left, TranslateTransform right, bool back, bool animated, Action done = null)
+        {
             double w = ActualWidth > 0 ? ActualWidth : Width;
-            Slide(LibShift, -w, 0, animated);
-            Slide(SetShift, 0, w, animated, () => { if (!_inSettings) SettingsLayer.Visibility = Visibility.Collapsed; });
+            Slide(left, back ? -w : 0, back ? 0 : -w, animated);
+            Slide(right, back ? 0 : w, back ? w : 0, animated, done);
         }
 
         static void Slide(TranslateTransform t, double from, double to, bool animated, Action done = null)
@@ -936,18 +1128,18 @@ namespace GameDeck
 
         void Back_Click(object sender, RoutedEventArgs e) => ShowLibrary(true);
 
-        // Windows 11 style expandable group: the body opens with a height animation, the chevron turns
         // About: version from the exe, build date written into it at compile time
         void FillAbout()
         {
             var asm = typeof(PanelWindow).Assembly;
             var v = asm.GetName().Version;
-            AboutVersion.Text = $"Game Deck {v?.Major}.{v?.Minor}";
+            AboutVersion.Text = $"Game Deck {v?.ToString(3)}";
             var built = asm.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
                            .OfType<System.Reflection.AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "BuildDate")?.Value;
             AboutBuild.Text = built != null ? "Built " + built : "";
         }
 
+        // Windows 11 style expandable group: the body opens with a height animation, the chevron turns
         void Expander_Click(object sender, RoutedEventArgs e)
         {
             if (sender is not Button header || FindName((string)header.Tag) is not Border body) return;
@@ -1005,7 +1197,7 @@ namespace GameDeck
         void KeyLink_Click(object sender, RoutedEventArgs e)
         {
             HidePanel();
-            Process.Start(new ProcessStartInfo("https://www.steamgriddb.com/profile/preferences/api") { UseShellExecute = true });
+            Open(new ProcessStartInfo("https://www.steamgriddb.com/profile/preferences/api") { UseShellExecute = true });
         }
 
         void HiddenToggle_Click(object sender, RoutedEventArgs e)
@@ -1046,7 +1238,146 @@ namespace GameDeck
             AddStatus.Text = $"✓ {name} added";
         }
 
+        // ---------------- installed apps page (opens over the settings) ----------------
 
+        bool _inApps;
+        CancellationTokenSource _appsCts;
+        List<FoundApp> _apps;
+        ScrollViewer _appsScroller;
+
+        async void FindApps_Click(object sender, RoutedEventArgs e)
+        {
+            if (_inApps) return;
+            _inApps = true;
+            _appsCts?.Cancel();
+            _appsCts = new CancellationTokenSource();
+            var ct = _appsCts.Token;
+            _apps = null;
+            AppsList.ItemsSource = null;
+            AppsSearch.Text = "";
+            AppsAll.IsChecked = false;
+            AppsStatus.Text = "Looking for apps…";
+            AppsLayer.Visibility = Visibility.Visible;
+            if (_appsScroller == null)
+            {
+                AppsList.ApplyTemplate();   // the first time the page is shown
+                _appsScroller = (ScrollViewer)AppsList.Template.FindName("PART_Scroller", AppsList);
+                SmoothScroll.Attach(_appsScroller);
+            }
+            SlidePages(SetShift, AppsShift, back: false, animated: true);
+            Keyboard.Focus(AppsSearch);
+            try
+            {
+                var list = await AppFinder.Scan(ct);
+                if (ct.IsCancellationRequested) return;
+                _apps = list;
+                MarkApps();
+                FilterApps();
+                LoadAppIcons();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                Log.W("Installed apps: " + ex);
+                if (!ct.IsCancellationRequested) AppsStatus.Text = "Couldn't read the installed apps";
+            }
+        }
+
+        void AppsBack_Click(object sender, RoutedEventArgs e) => CloseApps(true);
+
+        void CloseApps(bool animated)
+        {
+            if (!_inApps) return;
+            _inApps = false;
+            _appsCts?.Cancel();
+            SlidePages(SetShift, AppsShift, back: true, animated, () =>
+            {
+                if (_inApps) return;
+                AppsLayer.Visibility = Visibility.Collapsed;
+                AppsList.ItemsSource = null;   // frees the icons
+                _apps = null;
+            });
+        }
+
+        void AppsSearch_TextChanged(object sender, TextChangedEventArgs e) => FilterApps();
+
+        void AppsAll_Click(object sender, RoutedEventArgs e)
+        {
+            FilterApps();
+            LoadAppIcons();
+        }
+
+        // Read only for what is shown: those of "Show all" (Windows has many) when it is turned on
+        void LoadAppIcons()
+        {
+            if (_apps == null) return;
+            var ct = _appsCts.Token;
+            var missing = _apps.Where(a => !a.IconAsked && (AppsAll.IsChecked == true || !a.Extra)).ToList();
+            if (missing.Count == 0) return;
+            foreach (var a in missing) a.IconAsked = true;
+            _ = AppFinder.LoadIcons(missing, (int)Math.Ceiling(32 * ThumbCache.DeviceScale),
+                (app, icon) => Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => { if (!ct.IsCancellationRequested) app.Icon = icon; })), ct);
+        }
+
+        void FilterApps()
+        {
+            if (_apps == null) return;
+            var q = AppsSearch.Text;
+            bool all = AppsAll.IsChecked == true;
+            // the games the store scan already found are only in "Show all"; what was added from here stays, so it can be removed
+            var shown = _apps.Where(a => (all || (a.Added ? !a.Fixed : !a.Extra)) && (string.IsNullOrWhiteSpace(q) || Matches(a.Name, q))).ToList();
+            AppsList.ItemsSource = shown;
+            _appsScroller?.ScrollToTop();
+            AppsStatus.Text = shown.Count > 0 ? "" : all ? "No apps found" : "No apps found\nTurn on Show all to see the others";
+        }
+
+        void MarkApps()
+        {
+            foreach (var a in _apps)
+            {
+                var g = InLibrary(a);
+                a.Added = g != null;
+                a.Fixed = g != null && !g.Manual;
+            }
+        }
+
+        // The game of the library that is this app, whoever added it
+        static Game InLibrary(FoundApp a)
+        {
+            var launch = AppFinder.LaunchFor(a.AppId);
+            return Library.Data.Games.FirstOrDefault(g => string.Equals(g.Launch, launch, StringComparison.OrdinalIgnoreCase))
+                ?? Library.Data.Games.FirstOrDefault(g =>
+                       string.Equals(g.OriginalName ?? g.Name, a.Name, StringComparison.CurrentCultureIgnoreCase)
+                       || (a.Target != null && string.Equals(g.Launch, a.Target, StringComparison.OrdinalIgnoreCase))
+                       || (a.Target != null && !g.Manual && g.InstallDir?.Length > 3
+                           && a.Target.StartsWith(g.InstallDir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)));
+        }
+
+        async void AppMark_Click(object sender, RoutedEventArgs e)
+        {
+            if ((sender as FrameworkElement)?.DataContext is not FoundApp a || a.Fixed || a.Busy) return;
+            var g = InLibrary(a);
+            if (g != null)
+            {
+                if (g.Manual) Library.Remove(g);
+                if (_apps != null) MarkApps();
+                return;
+            }
+            a.Busy = true;
+            a.Added = true;
+            var icon = await AppFinder.SaveIcon(a.AppId);
+            Library.AddManual(new Game
+            {
+                Id = "manual:" + Guid.NewGuid().ToString("N"),
+                Name = a.Name,
+                Store = "Manual",
+                Launch = AppFinder.LaunchFor(a.AppId),
+                InstallDir = a.Target != null && File.Exists(a.Target) ? Path.GetDirectoryName(a.Target) : null,
+                IconPath = icon,
+                Manual = true
+            });
+            a.Busy = false;
+        }
     }
 
     // Muted placeholder color for games without a cover, stable per name
@@ -1058,15 +1389,18 @@ namespace GameDeck
             Color.FromRgb(0x6A,0x3F,0x4E), Color.FromRgb(0x4B,0x44,0x70), Color.FromRgb(0x2E,0x5A,0x4C), Color.FromRgb(0x5C,0x4A,0x2E),
             Color.FromRgb(0x3D,0x4A,0x66), Color.FromRgb(0x55,0x3A,0x5E)
         };
+        static readonly Brush[] Tiles = Array.ConvertAll(Palette, col =>
+        {
+            var b = new LinearGradientBrush(col, Color.FromRgb((byte)(col.R * .6), (byte)(col.G * .6), (byte)(col.B * .6)), 90);
+            b.Freeze();
+            return (Brush)b;
+        });
         public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
         {
             var s = value as string ?? "";
             int h = 17;
             foreach (var c in s) h = unchecked(h * 31 + c);
-            var col = Palette[Math.Abs(h % Palette.Length)];
-            var b = new LinearGradientBrush(col, Color.FromRgb((byte)(col.R * .6), (byte)(col.G * .6), (byte)(col.B * .6)), 90);
-            b.Freeze();
-            return b;
+            return Tiles[Math.Abs(h % Tiles.Length)];
         }
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
     }
