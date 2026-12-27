@@ -10,13 +10,13 @@ using System.Windows.Shapes;
 using Vector = System.Windows.Vector;
 using Size = System.Windows.Size;
 using Rect = System.Windows.Rect;
-using Color = System.Windows.Media.Color;
 
 namespace GameDeck
 {
     // The hovered cover tilted in real 3D by the Windows compositor (DirectComposition, the same engine
     // that animates Windows itself). The app only sends the angles when the mouse moves: the compositor
-    // draws every frame on its own, so the app's CPU stays idle. Pictures (cover, shadow) are made once per hover.
+    // draws every frame on its own, so the app's CPU stays idle. The picture of the cover is made once per hover, the
+    // shadow once for all. Each lifted cover is a card of its own: one can come back flat while the next one lifts.
     // The compositor is called directly (a few COM calls), without a graphics library: smaller exe, less memory.
     public sealed unsafe class DCompTilt : IDisposable
     {
@@ -28,14 +28,21 @@ namespace GameDeck
         readonly Window _window;
         readonly FrameworkElement _clipArea;
         IntPtr _d3d, _ctx, _dev, _target;
-        IntPtr _container, _root, _shadow, _card, _content;   // visuals
-        IntPtr _root3, _card3, _shadow3;                      // same visuals, 3D interface
-        IntPtr _cardSurf, _shadowSurf;
+        IntPtr _container;              // holds the cards
+        IntPtr _shadowSurf;             // shadow picture, the same for all the cards
+        (double W, double H, double Scale) _shadowFor;
 
-        FrameworkElement _tile, _anchor;
-        double _s, _w, _h;              // DPI scale, card size in pixels
+        public sealed class Card
+        {
+            internal IntPtr Root, Shadow, Cover, Content;     // visuals
+            internal IntPtr Root3, Shadow3, Cover3;           // same visuals, 3D interface
+            internal IntPtr Picture;
+            internal FrameworkElement Tile, Anchor;
+            internal double S, W, H;                          // DPI scale, card size in pixels
+            internal double Opacity = 1;
+        }
+        readonly System.Collections.Generic.List<Card> _cards = new();   // on screen, the newest last (in front)
 
-        public bool Active => _tile != null;
         public bool Broken { get; private set; }
 
         public DCompTilt(Window window, FrameworkElement clipArea)
@@ -71,60 +78,67 @@ namespace GameDeck
             _target = t;
 
             _container = CreateVisual();
-            _root = CreateVisual();
-            _shadow = CreateVisual();
-            _card = CreateVisual();
-            _content = CreateVisual();
-            _root3 = Visual3(_root);
-            _card3 = Visual3(_card);
-            _shadow3 = Visual3(_shadow);
-
-            foreach (var v in new[] { _content, _shadow })
-            {
-                Check(((delegate* unmanaged[Stdcall]<IntPtr, int, int>)Slot(v, 11))(v, 1));   // linear interpolation
-                Check(((delegate* unmanaged[Stdcall]<IntPtr, int, int>)Slot(v, 12))(v, 0));   // soft (antialiased) edges
-            }
-            AddVisual(_container, _root, true, IntPtr.Zero);
-            AddVisual(_root, _shadow, false, IntPtr.Zero);
-            AddVisual(_root, _card, true, _shadow);
-            AddVisual(_card, _content, false, IntPtr.Zero);
-
-            SetVisible(_root3, false);
             Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Slot(_target, 3))(_target, _container));
             Commit();
         }
 
-        public void Begin(FrameworkElement tile, FrameworkElement anchor)
+        // Puts a card over the tile and hides the tile under it. Null if it can't be done.
+        public Card Begin(FrameworkElement tile, FrameworkElement anchor)
         {
-            if (Broken) return;
-            try { BeginCore(tile, anchor); }
-            catch (Exception ex) { Fail(ex); }
+            if (Broken) return null;
+            try { return BeginCore(tile, anchor); }
+            catch (Exception ex) { Fail(ex); return null; }
         }
 
-        public void Update(Vector v, double zoom, double alpha)
+        // Takes effect at the next Show(). False: the tile left the panel (list rebuilt) and the card with it.
+        public bool Update(Card c, Vector v, double zoom, double alpha, double opacity)
         {
-            if (_anchor == null || Broken) return;
-            if (!_anchor.IsDescendantOf(_window)) { End(); return; }   // its tile left the panel (list rebuilt)
-            try { UpdateCore(v, zoom, alpha); Commit(); }
-            catch (Exception ex) { Fail(ex); }
-        }
-
-        public void End()
-        {
-            if (_tile != null) _tile.Opacity = 1;
-            _tile = null;
-            _anchor = null;
-            if (Broken || _dev == IntPtr.Zero) return;
+            if (Broken || !_cards.Contains(c)) return false;
+            if (!c.Anchor.IsDescendantOf(_window)) { End(c); return false; }
             try
             {
-                SetVisible(_root3, false);
-                SetContent(_content, IntPtr.Zero);
-                SetContent(_shadow, IntPtr.Zero);
-                Commit();
+                UpdateCore(c, v, zoom, alpha);
+                opacity = Math.Clamp(opacity, 0, 1);
+                if (opacity != c.Opacity) SetOpacity(c.Root3, (float)(c.Opacity = opacity));
+                return true;
             }
-            catch { }
-            Release(ref _cardSurf);
-            Release(ref _shadowSurf);
+            catch (Exception ex) { Fail(ex); return false; }
+        }
+
+        // Sends the changes to the compositor: all the cards move in the same frame
+        public void Show()
+        {
+            if (Broken || _dev == IntPtr.Zero) return;
+            try { Commit(); }
+            catch (Exception ex) { Fail(ex); }
+        }
+
+        // The tile under the card. The compositor and WPF don't draw in the same frame: whoever takes the card away
+        // shows the tile first and waits until it is really on screen, or for an instant neither of them is there.
+        public static void ShowTile(Card c, bool visible) => c.Tile.Opacity = visible ? 1 : 0;
+
+        // Takes the card away (at the next Show)
+        public void End(Card c)
+        {
+            if (!_cards.Remove(c)) return;
+            c.Tile.Opacity = 1;
+            try { Check(((delegate* unmanaged[Stdcall]<IntPtr, IntPtr, int>)Slot(_container, 17))(_container, c.Root)); } catch { }   // RemoveVisual
+            Free(c);
+        }
+
+        // Takes them all away at once
+        public void End()
+        {
+            if (_cards.Count == 0) return;
+            while (_cards.Count > 0) End(_cards[^1]);
+            if (_dev != IntPtr.Zero) try { Commit(); } catch { }
+        }
+
+        static void Free(Card c)
+        {
+            Release(ref c.Root3); Release(ref c.Shadow3); Release(ref c.Cover3);
+            Release(ref c.Content); Release(ref c.Cover); Release(ref c.Shadow); Release(ref c.Root);
+            Release(ref c.Picture);
         }
 
         void Fail(Exception ex)
@@ -132,29 +146,64 @@ namespace GameDeck
             Log.W("DCompTilt disabled: " + ex);
             End();
             Broken = true;
-            try { SetVisible(_root3, false); Commit(); } catch { }
         }
 
-        void BeginCore(FrameworkElement tile, FrameworkElement anchor)
+        Card BeginCore(FrameworkElement tile, FrameworkElement anchor)
         {
-            End();
             double wd = tile.ActualWidth, hd = tile.ActualHeight;
-            if (wd < 1 || hd < 1) { if (Log.Enabled) Log.W($"Tilt begin skipped: size {wd}x{hd}"); return; }
-            _s = VisualTreeHelper.GetDpi(_window).DpiScaleX;
-            double pic = _s * HoverZoom;   // picture resolution: sharp at the hover zoom
-
-            // cover picture, with a transparent rim
+            if (wd < 1 || hd < 1) { if (Log.Enabled) Log.W($"Tilt begin skipped: size {wd}x{hd}"); return null; }
+            double s = VisualTreeHelper.GetDpi(_window).DpiScaleX;
             double pwD = wd + Border * 2, phD = hd + Border * 2;
-            var cover = Render(pwD, phD, pic, dc =>
-                dc.DrawRectangle(new VisualBrush(tile) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top },
-                                 null, new Rect(Border, Border, wd, hd)));
-            _cardSurf = Upload(cover);
-            SetContent(_content, _cardSurf);
-            SetTransform2D(_content, Matrix3x2.CreateScale((float)(1 / HoverZoom)));   // picture drawn at card size
+            var c = new Card { Tile = tile, Anchor = anchor, S = s, W = pwD * s, H = phD * s };
+            try
+            {
+                // cover picture, with a transparent rim
+                var cover = Render(pwD, phD, s * HoverZoom, dc =>   // picture resolution: sharp at the hover zoom
+                    dc.DrawRectangle(new VisualBrush(tile) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top },
+                                     null, new Rect(Border, Border, wd, hd)));
+                c.Picture = Upload(cover);
+                MakeShadow(wd, hd, s);
 
-            _w = pwD * _s; _h = phD * _s;
+                c.Root = CreateVisual();
+                c.Shadow = CreateVisual();
+                c.Cover = CreateVisual();
+                c.Content = CreateVisual();
+                c.Root3 = Visual3(c.Root);
+                c.Shadow3 = Visual3(c.Shadow);
+                c.Cover3 = Visual3(c.Cover);
+                foreach (var v in new[] { c.Content, c.Shadow })
+                {
+                    Check(((delegate* unmanaged[Stdcall]<IntPtr, int, int>)Slot(v, 11))(v, 1));   // linear interpolation
+                    Check(((delegate* unmanaged[Stdcall]<IntPtr, int, int>)Slot(v, 12))(v, 0));   // soft (antialiased) edges
+                }
+                SetContent(c.Content, c.Picture);
+                SetTransform2D(c.Content, Matrix3x2.CreateScale((float)(1 / HoverZoom)));   // picture drawn at card size
+                SetContent(c.Shadow, _shadowSurf);
+                AddVisual(c.Root, c.Shadow, false, IntPtr.Zero);
+                AddVisual(c.Root, c.Cover, true, c.Shadow);
+                AddVisual(c.Cover, c.Content, false, IntPtr.Zero);
 
-            // shadow: the card shape blurred, made once
+                // only inside the grid area, like the tiles
+                var area = _clipArea.TransformToVisual(_window).TransformBounds(new Rect(0, 0, _clipArea.ActualWidth, _clipArea.ActualHeight));
+                var rc = new RectF { Left = (float)(area.Left * s), Top = (float)(area.Top * s), Right = (float)(area.Right * s), Bottom = (float)(area.Bottom * s) };
+                Check(((delegate* unmanaged[Stdcall]<IntPtr, RectF*, int>)Slot(_container, 14))(_container, &rc));
+
+                UpdateCore(c, new Vector(), 1, 0);
+                if (_cards.Count == 0) AddVisual(_container, c.Root, false, IntPtr.Zero);
+                else AddVisual(_container, c.Root, true, _cards[^1].Root);
+                _cards.Add(c);
+            }
+            catch { if (!_cards.Contains(c)) Free(c); throw; }
+            Commit();
+            tile.Opacity = 0;
+            if (Log.Enabled) Log.W($"Tilt begin {wd}x{hd} dip, card {c.W:0}x{c.H:0} px, cards {_cards.Count}");
+            return c;
+        }
+
+        // The card shape blurred: made at the first hover, then used for every card of that size
+        void MakeShadow(double wd, double hd, double s)
+        {
+            if (_shadowSurf != IntPtr.Zero && _shadowFor == (wd, hd, s)) return;
             double swD = wd + ShadowMargin * 2, shD = hd + ShadowMargin * 2;
             var shadowBox = new System.Windows.Controls.Grid { Width = swD, Height = shD };
             shadowBox.Children.Add(new Rectangle
@@ -164,51 +213,39 @@ namespace GameDeck
             });
             shadowBox.Measure(new Size(swD, shD));
             shadowBox.Arrange(new Rect(0, 0, swD, shD));
-            var shadowPic = new RenderTargetBitmap((int)Math.Ceiling(swD * _s), (int)Math.Ceiling(shD * _s), 96 * _s, 96 * _s, PixelFormats.Pbgra32);
+            var shadowPic = new RenderTargetBitmap((int)Math.Ceiling(swD * s), (int)Math.Ceiling(shD * s), 96 * s, 96 * s, PixelFormats.Pbgra32);
             shadowPic.Render(shadowBox);   // renders the blur too
+            Release(ref _shadowSurf);      // (cards that still show the old one keep it alive)
             _shadowSurf = Upload(shadowPic);
-            SetContent(_shadow, _shadowSurf);
-
-            // only inside the grid area, like the tiles
-            var area = _clipArea.TransformToVisual(_window).TransformBounds(new Rect(0, 0, _clipArea.ActualWidth, _clipArea.ActualHeight));
-            var rc = new RectF { Left = (float)(area.Left * _s), Top = (float)(area.Top * _s), Right = (float)(area.Right * _s), Bottom = (float)(area.Bottom * _s) };
-            Check(((delegate* unmanaged[Stdcall]<IntPtr, RectF*, int>)Slot(_container, 14))(_container, &rc));
-
-            _tile = tile;
-            _anchor = anchor;
-            UpdateCore(new Vector(), 1, 0);
-            SetVisible(_root3, true);
-            Commit();
-            tile.Opacity = 0;
-            if (Log.Enabled) Log.W($"Tilt begin {wd}x{hd} dip, card {_w:0}x{_h:0} px");
+            _shadowFor = (wd, hd, s);
         }
 
-        void UpdateCore(Vector v, double zoom, double alpha)
+        void UpdateCore(Card c, Vector v, double zoom, double alpha)
         {
             // card position: centred on its tile (follows scrolling)
-            var r = _anchor.TransformToVisual(_window).TransformBounds(new Rect(0, 0, _anchor.ActualWidth, _anchor.ActualHeight));
-            SetOffset(_root, (float)Math.Round((r.X + r.Width / 2) * _s - _w / 2), (float)Math.Round((r.Y + r.Height / 2) * _s - _h / 2));
+            var r = c.Anchor.TransformToVisual(_window).TransformBounds(new Rect(0, 0, c.Anchor.ActualWidth, c.Anchor.ActualHeight));
+            SetOffset(c.Root, (float)Math.Round((r.X + r.Width / 2) * c.S - c.W / 2), (float)Math.Round((r.Y + r.Height / 2) * c.S - c.H / 2));
 
             // zoom, tilt (the side under the mouse goes down) and perspective like a camera ~370 px away (at 100 %),
             // all around the card centre
-            var c = new Vector3((float)(_w / 2), (float)(_h / 2), 0);
+            var centre = new Vector3((float)(c.W / 2), (float)(c.H / 2), 0);
             var p = Matrix4x4.Identity;
-            p.M34 = (float)(-1 / (370 * _s));
+            p.M34 = (float)(-1 / (370 * c.S));
             const float Rad = (float)(Math.PI / 180);
-            var m = Matrix4x4.CreateTranslation(-c)
+            var m = Matrix4x4.CreateTranslation(-centre)
                   * Matrix4x4.CreateScale((float)zoom, (float)zoom, 1)
                   * Matrix4x4.CreateRotationX((float)(-v.Y * MaxDeg) * Rad)
                   * Matrix4x4.CreateRotationY((float)(v.X * MaxDeg) * Rad)
                   * p
-                  * Matrix4x4.CreateTranslation(c);
-            Check(((delegate* unmanaged[Stdcall]<IntPtr, Matrix4x4*, int>)Slot(_card3, 32))(_card3, &m));
+                  * Matrix4x4.CreateTranslation(centre);
+            Check(((delegate* unmanaged[Stdcall]<IntPtr, Matrix4x4*, int>)Slot(c.Cover3, 32))(c.Cover3, &m));
 
             // shadow: below the card, moves away from the mouse, grows with the zoom
             double sx = -v.X * 2.5, sy = 4 - v.Y * 1.5;
-            double mg = (ShadowMargin - Border) * _s;
-            SetOffset(_shadow, (float)(-mg + sx * _s), (float)(-mg + sy * _s));
-            SetTransform2D(_shadow, Matrix3x2.CreateScale((float)zoom, new Vector2((float)(_w / 2 + mg), (float)(_h / 2 + mg))));
-            SetOpacity(_shadow3, (float)(0.5 * alpha));
+            double mg = (ShadowMargin - Border) * c.S;
+            SetOffset(c.Shadow, (float)(-mg + sx * c.S), (float)(-mg + sy * c.S));
+            SetTransform2D(c.Shadow, Matrix3x2.CreateScale((float)zoom, new Vector2((float)(c.W / 2 + mg), (float)(c.H / 2 + mg))));
+            SetOpacity(c.Shadow3, (float)(0.5 * alpha));
         }
 
         // WPF drawing -> premultiplied BGRA pixels
@@ -256,9 +293,8 @@ namespace GameDeck
         public void Dispose()
         {
             End();
-            Release(ref _shadow3); Release(ref _card3); Release(ref _root3);
-            Release(ref _content); Release(ref _card);
-            Release(ref _shadow); Release(ref _root); Release(ref _container);
+            Release(ref _shadowSurf);
+            Release(ref _container);
             Release(ref _target); Release(ref _dev); Release(ref _ctx); Release(ref _d3d);
         }
 
@@ -317,11 +353,5 @@ namespace GameDeck
 
         static void SetOpacity(IntPtr visual3, float opacity) =>
             Check(((delegate* unmanaged[Stdcall]<IntPtr, float, int>)Slot(visual3, 30))(visual3, opacity));
-
-        static void SetVisible(IntPtr visual3, bool visible)
-        {
-            if (visual3 == IntPtr.Zero) return;
-            Check(((delegate* unmanaged[Stdcall]<IntPtr, int, int>)Slot(visual3, 33))(visual3, visible ? 1 : 0));
-        }
     }
 }
