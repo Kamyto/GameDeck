@@ -75,6 +75,41 @@
             </Setter>
         </Style>
 
+        <DataTemplate x:Key="Tile">
+            <Button Style="{StaticResource TileBtn}" Margin="9"
+                    Click="Tile_Click" MouseRightButtonUp="Tile_RightClick"
+                    MouseEnter="Tile_MouseEnter" MouseMove="Tile_MouseMove" MouseLeave="Tile_MouseLeave">
+                <!-- from the back: color (with the icon of an app), name, cover, store logo -->
+                <Grid Width="140" Height="210">
+                    <Border CornerRadius="8" Background="{Binding Name, Converter={StaticResource TileColor}}">
+                        <Image Source="{Binding Icon}" Width="72" Height="72" VerticalAlignment="Top" Margin="0,52,0,0"
+                               RenderOptions.BitmapScalingMode="HighQuality"/>
+                    </Border>
+                    <TextBlock Text="{Binding Name}" TextWrapping="Wrap" VerticalAlignment="Bottom" Margin="12,0,46,12"
+                               FontSize="14" FontWeight="SemiBold" Foreground="White"/>
+                    <Grid>
+                        <Grid.Clip><RectangleGeometry Rect="0,0,140,210" RadiusX="8" RadiusY="8"/></Grid.Clip>
+                        <Image Source="{Binding Thumb, NotifyOnTargetUpdated=True}" Stretch="UniformToFill"
+                               RenderTransformOrigin="0.5,0.5" TargetUpdated="Cover_TargetUpdated"/>
+                    </Grid>
+                    <!-- on a frosted disc (blur + dark tint, prepared with the cover) -->
+                    <Grid Width="34" Height="34" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,5,5" IsHitTestVisible="False">
+                        <Ellipse Fill="#61000000" Stroke="#1AFFFFFF" StrokeThickness="1"/>
+                        <Image Source="{Binding Chip}"/>
+                        <Image Source="{Binding Store, Converter={StaticResource StoreIcon}}" Width="24" Height="24"
+                               RenderOptions.BitmapScalingMode="HighQuality"/>
+                    </Grid>
+                </Grid>
+            </Button>
+        </DataTemplate>
+        <Style x:Key="Cell" TargetType="ContentControl">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="ContentTemplate" Value="{StaticResource Tile}"/>
+            <Style.Triggers>
+                <Trigger Property="Content" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+            </Style.Triggers>
+        </Style>
+
         <!-- Bottom bar / header icon button -->
         <Style x:Key="IconBtn" TargetType="Button">
             <Setter Property="Width" Value="40"/>
@@ -121,6 +156,71 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+
+        <!-- "Rename": one line that can be chosen -->
+        <Style x:Key="RowBtn" TargetType="Button">
+            <Setter Property="Foreground" Value="{DynamicResource OL.Text}"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Margin" Value="0,0,0,2"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="B" Background="Transparent" CornerRadius="6" Padding="12,0" Height="44">
+                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="{DynamicResource OL.Hover}"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="B" Property="Background" Value="{DynamicResource OL.Pressed}"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="RowText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource OL.Text}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="12,0,0,0"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        </Style>
+        <Style x:Key="RowNote" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource OL.TextDim}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="12,0,0,0"/>
+        </Style>
+
+        <!-- The field at the top of a page; its hint is in Tag -->
+        <Style x:Key="Field" TargetType="TextBox">
+            <Setter Property="Height" Value="40"/>
+            <Setter Property="Margin" Value="17,4,17,0"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+            <Setter Property="Foreground" Value="{DynamicResource OL.Text}"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource OL.Text}"/>
+            <Setter Property="SelectionBrush" Value="{DynamicResource OL.Accent}"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border CornerRadius="6" BorderThickness="1" Background="{DynamicResource OL.Card}" BorderBrush="{DynamicResource OL.Divider}">
+                            <Grid>
+                                <TextBlock x:Name="Hint" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" Margin="40,0,12,0" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource OL.TextDim}" IsHitTestVisible="False" Visibility="Collapsed"/>
+                                <ScrollViewer x:Name="PART_ContentHost" Margin="38,0,12,0" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Text" Value=""><Setter TargetName="Hint" Property="Visibility" Value="Visible"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="FieldGlyph" TargetType="TextBlock" BasedOn="{StaticResource Glyph}">
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="VerticalAlignment" Value="Top"/>
+            <Setter Property="Margin" Value="30,16,0,0"/>
+            <Setter Property="IsHitTestVisible" Value="False"/>
         </Style>
 
         <!-- Settings -->
@@ -206,7 +306,7 @@
         <Grid.RenderTransform><TranslateTransform x:Name="OpenSlide"/></Grid.RenderTransform>
 
         <!-- ============ LIBRARY ============ -->
-        <Grid x:Name="LibraryLayer">
+        <Grid>
             <Grid.RenderTransform><TranslateTransform x:Name="LibShift"/></Grid.RenderTransform>
             <Grid.RowDefinitions>
                 <RowDefinition Height="*"/>
@@ -214,7 +314,7 @@
             </Grid.RowDefinitions>
 
             <Grid x:Name="GridHost" Grid.Row="0" ClipToBounds="True">
-                <Grid x:Name="ListLayer">
+                <Grid>
                     <Grid.RenderTransform><TranslateTransform x:Name="ListShift"/></Grid.RenderTransform>
                     <ItemsControl x:Name="Games" Focusable="False"
                                   VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
@@ -234,40 +334,12 @@
                         </ItemsControl.ItemsPanel>
                         <ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <ItemsControl ItemsSource="{Binding}" Focusable="False" Height="228" HorizontalAlignment="Center">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Button Style="{StaticResource TileBtn}" Margin="9"
-                                                    Click="Tile_Click" MouseRightButtonUp="Tile_RightClick"
-                                                    MouseEnter="Tile_MouseEnter" MouseMove="Tile_MouseMove" MouseLeave="Tile_MouseLeave">
-                                                <!-- children order is used by the tilt code: 0 color, 1 name, 2 cover (clip + image), 3 glare, 4 front layer -->
-                                                <Grid Width="140" Height="210">
-                                                    <Border CornerRadius="8" Background="{Binding Name, Converter={StaticResource TileColor}}"/>
-                                                    <TextBlock Text="{Binding Name}" TextWrapping="Wrap" VerticalAlignment="Bottom" Margin="12,0,46,12"
-                                                               FontSize="14" FontWeight="SemiBold" Foreground="White"/>
-                                                    <Grid>
-                                                        <Grid.Clip><RectangleGeometry Rect="0,0,140,210" RadiusX="8" RadiusY="8"/></Grid.Clip>
-                                                        <Image Source="{Binding Thumb, NotifyOnTargetUpdated=True}" Stretch="UniformToFill"
-                                                               RenderTransformOrigin="0.5,0.5" TargetUpdated="Cover_TargetUpdated"/>
-                                                    </Grid>
-                                                    <Border CornerRadius="8" Opacity="0" IsHitTestVisible="False"/>
-                                                    <Grid>
-                                                        <!-- store logo on a frosted disc (blur + dark tint, prepared with the cover) -->
-                                                        <Grid Width="34" Height="34" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,5,5" IsHitTestVisible="False">
-                                                            <Ellipse Fill="#61000000" Stroke="#1AFFFFFF" StrokeThickness="1"/>
-                                                            <Image Source="{Binding Chip}"/>
-                                                            <Image Source="{Binding Store, Converter={StaticResource StoreIcon}}" Width="24" Height="24"
-                                                                   RenderOptions.BitmapScalingMode="HighQuality"/>
-                                                        </Grid>
-                                                    </Grid>
-                                                </Grid>
-                                            </Button>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
+                                <!-- three cells that stay: while scrolling a row gets other games, its tiles aren't made again -->
+                                <StackPanel Orientation="Horizontal" Height="228" HorizontalAlignment="Center">
+                                    <ContentControl Style="{StaticResource Cell}" Content="{Binding [0]}"/>
+                                    <ContentControl Style="{StaticResource Cell}" Content="{Binding [1]}"/>
+                                    <ContentControl Style="{StaticResource Cell}" Content="{Binding [2]}"/>
+                                </StackPanel>
                             </DataTemplate>
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
@@ -278,7 +350,6 @@
                 <Image x:Name="Ghost" IsHitTestVisible="False" Stretch="Fill" Visibility="Collapsed">
                     <Image.RenderTransform><TranslateTransform x:Name="GhostShift"/></Image.RenderTransform>
                 </Image>
-                <!-- the hovered cover, drawn in 3D over its tile -->
             </Grid>
 
             <!-- Bottom bar -->
@@ -297,7 +368,7 @@
                         </Grid>
                     </Button>
 
-                    <Button x:Name="SettingsBtn" DockPanel.Dock="Right" Style="{StaticResource IconBtn}" ToolTip="Settings" Click="SettingsBtn_Click" Margin="2,0,0,0">
+                    <Button DockPanel.Dock="Right" Style="{StaticResource IconBtn}" ToolTip="Settings" Click="SettingsBtn_Click" Margin="2,0,0,0">
                         <TextBlock Style="{StaticResource Glyph}" Text="&#xE713;"/>
                     </Button>
                     <Button x:Name="RescanBtn" DockPanel.Dock="Right" Style="{StaticResource IconBtn}" ToolTip="Rescan stores" Click="RescanBtn_Click" Margin="2,0,0,0">
@@ -395,7 +466,7 @@
                                         <TextBlock Style="{StaticResource CardHint}"><Hyperlink Foreground="{DynamicResource OL.Accent}" Click="KeyLink_Click">Get a free key</Hyperlink></TextBlock>
                                     </StackPanel>
                                     <DockPanel Grid.Column="1" VerticalAlignment="Center">
-                                        <ui:Button x:Name="TestKeyBtn" DockPanel.Dock="Right" Content="Test" Margin="6,0,0,0" Click="TestKey_Click"/>
+                                        <ui:Button DockPanel.Dock="Right" Content="Test" Margin="6,0,0,0" Click="TestKey_Click"/>
                                         <ui:PasswordBox x:Name="KeyBox" PlaceholderText="Paste your API key" RevealButtonEnabled="True" PasswordChanged="KeyBox_PasswordChanged"/>
                                     </DockPanel>
                                     <TextBlock x:Name="KeyStatus" Grid.Row="1" Grid.Column="1" Style="{StaticResource StatusHint}" Margin="2,6,0,0"/>
@@ -403,7 +474,7 @@
                             </Border>
                             <Border Style="{StaticResource SubRow}">
                                 <DockPanel>
-                                    <ui:Button x:Name="RetryCoversBtn" DockPanel.Dock="Right" VerticalAlignment="Center" Content="Retry" Click="RetryCovers_Click"/>
+                                    <ui:Button DockPanel.Dock="Right" VerticalAlignment="Center" Content="Retry" Click="RetryCovers_Click"/>
                                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                                         <TextBlock Text="Retry missing covers" Style="{StaticResource CardTitle}"/>
                                         <TextBlock Text="Looks again for games without a cover" Style="{StaticResource CardHint}"/>
@@ -434,12 +505,21 @@
                                     </TextBlock>
                                     <StackPanel VerticalAlignment="Center">
                                         <TextBlock Text="Add a game" Style="{StaticResource CardTitle}"/>
-                                        <TextBlock Text="A program, a shortcut or an address" Style="{StaticResource CardHint}"/>
+                                        <TextBlock Text="An installed app, a program or an address" Style="{StaticResource CardHint}"/>
                                     </StackPanel>
                                 </DockPanel>
                             </Button>
                             <Border x:Name="AddBody" Visibility="Collapsed" ClipToBounds="True">
                                 <StackPanel>
+                            <Border Style="{StaticResource SubRow}">
+                                <DockPanel>
+                                    <ui:Button DockPanel.Dock="Right" VerticalAlignment="Center" Content="Find apps" Click="FindApps_Click"/>
+                                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Text="Installed apps" Style="{StaticResource CardTitle}"/>
+                                        <TextBlock Text="Pick from the apps on this PC" Style="{StaticResource CardHint}"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Border>
                             <Border Style="{StaticResource SubRow}">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
@@ -546,6 +626,7 @@
             <Grid.RenderTransform><TranslateTransform x:Name="CovShift"/></Grid.RenderTransform>
             <Grid.RowDefinitions>
                 <RowDefinition Height="56"/>
+                <RowDefinition Height="54"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
             <DockPanel Grid.Row="0" Margin="10,0,16,0" VerticalAlignment="Center">
@@ -554,7 +635,9 @@
                 </Button>
                 <TextBlock x:Name="CoverGameName" VerticalAlignment="Center" Margin="10,0,0,0" FontSize="20" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
             </DockPanel>
-            <ScrollViewer x:Name="CoverScroller" Grid.Row="1" Style="{StaticResource BarlessScroller}" VerticalScrollBarVisibility="Hidden"
+            <TextBox x:Name="CoverSearch" Grid.Row="1" Style="{StaticResource Field}" Tag="Search covers of another game" TextChanged="CoverSearch_TextChanged"/>
+            <TextBlock Grid.Row="1" Style="{StaticResource FieldGlyph}" Text="&#xE721;"/>
+            <ScrollViewer x:Name="CoverScroller" Grid.Row="2" Focusable="False" Style="{StaticResource BarlessScroller}" VerticalScrollBarVisibility="Hidden"
                           HorizontalScrollBarVisibility="Disabled" CanContentScroll="False">
                 <ItemsControl x:Name="CoverChoices" Margin="13,4,13,16" Focusable="False">
                     <ItemsControl.ItemsPanel>
@@ -577,7 +660,124 @@
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
             </ScrollViewer>
-            <TextBlock x:Name="CoverStatus" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+            <TextBlock x:Name="CoverStatus" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                       TextWrapping="Wrap" Margin="32,0" Foreground="{DynamicResource OL.TextDim}"/>
+        </Grid>
+
+        <!-- ============ RENAME ============ -->
+        <Grid x:Name="RenameLayer" Visibility="Collapsed">
+            <Grid.RenderTransform><TranslateTransform x:Name="RenShift"/></Grid.RenderTransform>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="56"/>
+                <RowDefinition Height="54"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <DockPanel Grid.Row="0" Margin="10,0,16,0" VerticalAlignment="Center">
+                <Button Style="{StaticResource IconBtn}" ToolTip="Back" Click="RenameBack_Click">
+                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE72B;"/>
+                </Button>
+                <TextBlock Text="Rename" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" Margin="10,0,0,2"/>
+            </DockPanel>
+            <TextBox x:Name="RenameBox" Grid.Row="1" Style="{StaticResource Field}" Tag="New name" MaxLength="120" TextChanged="RenameBox_TextChanged" PreviewKeyDown="RenameBox_PreviewKeyDown"/>
+            <TextBlock Grid.Row="1" Style="{StaticResource FieldGlyph}" Text="&#xE8AC;"/>
+            <ScrollViewer x:Name="RenameScroller" Grid.Row="2" Focusable="False" Style="{StaticResource BarlessScroller}" VerticalScrollBarVisibility="Hidden"
+                          HorizontalScrollBarVisibility="Disabled" CanContentScroll="False">
+                <StackPanel Margin="17,0,17,12">
+                    <Button x:Name="RenameUse" Style="{StaticResource RowBtn}" Click="RenameUse_Click">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Left" Style="{StaticResource Glyph}" Text="&#xE73E;" Foreground="{DynamicResource OL.Accent}"/>
+                            <TextBlock DockPanel.Dock="Right" Text="Enter" Style="{StaticResource RowNote}"/>
+                            <TextBlock x:Name="RenameUseText" Style="{StaticResource RowText}"/>
+                        </DockPanel>
+                    </Button>
+                    <Button x:Name="RenameReset" Style="{StaticResource RowBtn}" Click="RenameReset_Click">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Left" Style="{StaticResource Glyph}" Text="&#xE7A7;"/>
+                            <TextBlock x:Name="RenameResetText" Style="{StaticResource RowText}"/>
+                        </DockPanel>
+                    </Button>
+                    <TextBlock Text="Games on SteamGridDB" Style="{StaticResource SectionLabel}" Margin="2,10,0,6"/>
+                    <TextBlock x:Name="RenameStatus" Style="{StaticResource StatusHint}" Margin="2,2,0,0"/>
+                    <ItemsControl x:Name="RenameGames" Focusable="False">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Button Style="{StaticResource RowBtn}" Click="RenameGame_Click">
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Left" Style="{StaticResource Glyph}" Text="&#xE7FC;"/>
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding Year, Mode=OneTime}" Style="{StaticResource RowNote}"/>
+                                        <TextBlock Text="{Binding Name, Mode=OneTime}" Style="{StaticResource RowText}"/>
+                                    </DockPanel>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <!-- ============ INSTALLED APPS ============ -->
+        <Grid x:Name="AppsLayer" Visibility="Collapsed">
+            <Grid.RenderTransform><TranslateTransform x:Name="AppsShift"/></Grid.RenderTransform>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="56"/>
+                <RowDefinition Height="54"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <DockPanel Grid.Row="0" Margin="10,0,16,0" VerticalAlignment="Center">
+                <Button Style="{StaticResource IconBtn}" ToolTip="Back" Click="AppsBack_Click">
+                    <TextBlock Style="{StaticResource Glyph}" Text="&#xE72B;"/>
+                </Button>
+                <ui:ToggleSwitch x:Name="AppsAll" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="10,0,0,0" Click="AppsAll_Click"/>
+                <TextBlock DockPanel.Dock="Right" Text="Show all" VerticalAlignment="Center"/>
+                <TextBlock Text="Installed apps" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" Margin="10,0,0,2"/>
+            </DockPanel>
+            <TextBox x:Name="AppsSearch" Grid.Row="1" Style="{StaticResource Field}" Tag="Search apps" TextChanged="AppsSearch_TextChanged"/>
+            <TextBlock Grid.Row="1" Style="{StaticResource FieldGlyph}" Text="&#xE721;"/>
+            <ItemsControl x:Name="AppsList" Grid.Row="2" Focusable="False" VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                          VirtualizingPanel.ScrollUnit="Pixel">
+                <ItemsControl.Template>
+                    <ControlTemplate TargetType="ItemsControl">
+                        <ScrollViewer x:Name="PART_Scroller" Style="{StaticResource BarlessScroller}" CanContentScroll="True" Focusable="False"
+                                      VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+                            <ItemsPresenter Margin="17,0,17,12"/>
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </ItemsControl.Template>
+                <ItemsControl.ItemsPanel>
+                    <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+                </ItemsControl.ItemsPanel>
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Border x:Name="Row" Height="52" Margin="0,0,0,2" CornerRadius="6" Padding="12,0,6,0" Background="Transparent">
+                            <DockPanel>
+                                <Image DockPanel.Dock="Left" Source="{Binding Icon}" Width="32" Height="32" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                <Button x:Name="Mark" DockPanel.Dock="Right" Style="{StaticResource IconBtn}" ToolTip="{Binding Tip}" Click="AppMark_Click">
+                                    <TextBlock x:Name="MarkGlyph" Style="{StaticResource Glyph}" Text="&#xE710;"/>
+                                </Button>
+                                <TextBlock x:Name="InLibrary" DockPanel.Dock="Right" Text="In library" Visibility="Collapsed" FontSize="12" Margin="8,0,8,0"
+                                           VerticalAlignment="Center" Foreground="{DynamicResource OL.TextDim}"/>
+                                <TextBlock Text="{Binding Name}" VerticalAlignment="Center" Margin="14,0,0,0" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource OL.Text}"/>
+                            </DockPanel>
+                        </Border>
+                        <DataTemplate.Triggers>
+                            <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource OL.Hover}"/>
+                            </Trigger>
+                            <DataTrigger Binding="{Binding Added}" Value="True">
+                                <Setter TargetName="InLibrary" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="MarkGlyph" Property="Text" Value="&#xE73E;"/>
+                                <Setter TargetName="MarkGlyph" Property="Foreground" Value="{DynamicResource OL.Accent}"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding Fixed}" Value="True">
+                                <Setter TargetName="Mark" Property="IsHitTestVisible" Value="False"/>
+                                <Setter TargetName="Mark" Property="Focusable" Value="False"/>
+                                <Setter TargetName="MarkGlyph" Property="Foreground" Value="{DynamicResource OL.TextDim}"/>
+                            </DataTrigger>
+                        </DataTemplate.Triggers>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock x:Name="AppsStatus" Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
                        TextWrapping="Wrap" Margin="32,0" Foreground="{DynamicResource OL.TextDim}"/>
         </Grid>
     </Grid>
