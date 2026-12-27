@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -13,8 +12,12 @@ namespace GameDeck
     // Reads the local data each store keeps about installed games.
     public static class Scanners
     {
-        public static List<Game> ScanAll(Action<string> log)
+        // Stores that couldn't be read in the last scan: the library keeps the games it had for them
+        public static readonly HashSet<string> Failed = new HashSet<string>();
+
+        public static List<Game> ScanAll()
         {
+            Failed.Clear();
             var all = new List<Game>();
             void Run(string name, Func<IEnumerable<Game>> f)
             {
@@ -22,9 +25,9 @@ namespace GameDeck
                 {
                     var list = f().ToList();
                     all.AddRange(list);
-                    log?.Invoke($"{name}: {list.Count}");
+                    Log.W($"{name}: {list.Count} games");
                 }
-                catch (Exception ex) { log?.Invoke($"{name}: error {ex.Message}"); }
+                catch (Exception ex) { Failed.Add(name); Log.W($"{name}: {ex}"); }
             }
             Run("Steam", Steam);
             Run("Epic", Epic);
@@ -55,7 +58,7 @@ namespace GameDeck
             var libs = new List<string> { root };
             var vdf = Path.Combine(root, "steamapps", "libraryfolders.vdf");
             if (File.Exists(vdf))
-                foreach (Match m in Regex.Matches(File.ReadAllText(vdf), "\"path\"\\s+\"([^\"]+)\""))
+                foreach (Match m in Regex.Matches(ReadShared(vdf), "\"path\"\\s+\"([^\"]+)\""))
                     libs.Add(m.Groups[1].Value.Replace("\\\\", "\\"));
 
             var skipIds = new HashSet<string> { "228980", "1070560", "1391110", "1628350", "1493710", "2180100" }; // redistributables / runtimes
@@ -66,7 +69,7 @@ namespace GameDeck
                 foreach (var acf in Directory.GetFiles(apps, "appmanifest_*.acf"))
                 {
                     string text;
-                    try { text = File.ReadAllText(acf); } catch { continue; }
+                    try { text = ReadShared(acf); } catch { continue; }
                     var id = AcfVal(text, "appid");
                     var name = AcfVal(text, "name");
                     if (id == null || name == null || skipIds.Contains(id)) continue;
@@ -94,11 +97,12 @@ namespace GameDeck
         {
             var result = new Dictionary<string, DateTime>();
             foreach (var file in SteamLocalConfigs(root))
-            {
-                string text;
-                try { text = File.ReadAllText(file); } catch { continue; }
-                ReadLastPlayed(text, result);
-            }
+                try
+                {
+                    using var text = OpenShared(file);
+                    ReadLastPlayed(text, result);
+                }
+                catch { /* unreadable now: read again at the next change */ }
             return result;
         }
 
@@ -113,53 +117,86 @@ namespace GameDeck
             }
         }
 
-        // Minimal reader for Steam's text format ("key" "value" / "key" { ... }); keeps the newest date per game
-        static void ReadLastPlayed(string t, Dictionary<string, DateTime> into)
+        // Minimal reader for Steam's text format ("key" "value" / "key" { ... }); keeps the newest date per game.
+        // Steam rewrites this file (up to some MB) again and again while it runs: it is read in small pieces and only
+        // the few texts looked for are compared, so nothing piles up in memory.
+        static void ReadLastPlayed(TextReader reader, Dictionary<string, DateTime> into)
         {
-            var path = new List<string>();
-            string key = null;
-            int i = 0, n = t.Length;
-            while (i < n)
-            {
-                char c = t[i];
-                if (c == '"')
+            const long MaxUnix = 253402300799;               // year 9999: beyond it, it isn't a date
+            var buf = new char[8192];
+            Span<char> text = stackalloc char[64], key = stackalloc char[64];   // longer texts are cut: none of those looked for is
+            int textLen = 0, keyLen = -1;                    // keyLen -1: the next text is a key
+            int depth = 0;                                   // open blocks: UserLocalConfigStore > Software > Valve > Steam > apps > <appid>
+            bool steam = false, apps = false;
+            string app = null;
+            bool inText = false, escaped = false, slash = false, comment = false;
+            int n;
+            while ((n = reader.Read(buf, 0, buf.Length)) > 0)
+                for (int i = 0; i < n; i++)
                 {
-                    int start = ++i;
-                    bool escaped = false;
-                    while (i < n && t[i] != '"') { if (t[i] == '\\') { escaped = true; i++; } i++; }
-                    var s = t.Substring(start, Math.Min(i, n) - start);
-                    if (escaped) s = s.Replace("\\\\", "\\").Replace("\\\"", "\"");
-                    i++;
-                    if (key == null) { key = s; continue; }
-                    if (path.Count == 6 && key.Equals("LastPlayed", StringComparison.OrdinalIgnoreCase)
-                        && path[4].Equals("apps", StringComparison.OrdinalIgnoreCase) && path[3].Equals("Steam", StringComparison.OrdinalIgnoreCase)
-                        && long.TryParse(s, out long unix) && unix > 0)
+                    char c = buf[i];
+                    if (inText)
                     {
-                        var when = DateTimeOffset.FromUnixTimeSeconds(unix).LocalDateTime;
-                        if (!into.TryGetValue(path[5], out var old) || when > old) into[path[5]] = when;
+                        if (escaped || c != '"')
+                        {
+                            escaped = !escaped && c == '\\';
+                            if (textLen < text.Length) text[textLen] = c;
+                            textLen++;
+                            continue;
+                        }
+                        inText = false;
+                        if (keyLen < 0) { text.CopyTo(key); keyLen = textLen; continue; }
+                        if (depth == 6 && apps && Is(key, keyLen, "LastPlayed") && textLen <= text.Length
+                            && long.TryParse(text[..textLen], out long unix) && unix > 0 && unix <= MaxUnix)
+                        {
+                            var when = DateTimeOffset.FromUnixTimeSeconds(unix).LocalDateTime;
+                            if (!into.TryGetValue(app, out var old) || when > old) into[app] = when;
+                        }
+                        keyLen = -1;
+                        continue;
                     }
-                    key = null;
+                    if (comment) { comment = c != '\n'; continue; }
+                    if (c == '/') { comment = slash; slash = !slash; continue; }
+                    slash = false;
+                    if (c == '"') { inText = true; textLen = 0; }
+                    else if (c == '{')
+                    {
+                        if (depth == 3) steam = Is(key, keyLen, "Steam");
+                        else if (depth == 4) apps = steam && Is(key, keyLen, "apps");
+                        else if (depth == 5 && apps) app = new string(key[..Math.Clamp(keyLen, 0, key.Length)]);
+                        depth++;
+                        keyLen = -1;
+                    }
+                    else if (c == '}') { if (depth > 0) depth--; keyLen = -1; }
                 }
-                else if (c == '{') { path.Add(key ?? ""); key = null; i++; }
-                else if (c == '}') { if (path.Count > 0) path.RemoveAt(path.Count - 1); key = null; i++; }
-                else if (c == '/' && i + 1 < n && t[i + 1] == '/') { while (i < n && t[i] != '\n') i++; }
-                else i++;
-            }
+
+            static bool Is(ReadOnlySpan<char> text, int length, string what) =>
+                length == what.Length && text[..length].Equals(what, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Files a store may be writing at the same moment: read without getting in its way
+        static StreamReader OpenShared(string path) =>
+            new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+
+        static string ReadShared(string path)
+        {
+            using var r = OpenShared(path);
+            return r.ReadToEnd();
         }
 
         static string AcfVal(string text, string key)
         {
-            var m = Regex.Match(text, "\"" + key + "\"\\s+\"([^\"]*)\"", RegexOptions.IgnoreCase);
-            return m.Success ? m.Groups[1].Value : null;
+            // quotes and backslashes inside the value are written \" and \\
+            var m = Regex.Match(text, "\"" + key + "\"\\s+\"((?:[^\"\\\\]|\\\\.)*)\"", RegexOptions.IgnoreCase);
+            return m.Success ? Regex.Replace(m.Groups[1].Value, @"\\([\\""])", "$1") : null;
         }
 
         // The official vertical cover Steam keeps on this PC for a game (null if not there)
         public static string SteamOfficialCover(string appId)
         {
             if (string.IsNullOrEmpty(appId)) return null;
-            var root = RegStr(Registry.CurrentUser, @"Software\Valve\Steam", "SteamPath")
-                       ?? RegStr(Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath");
-            return string.IsNullOrEmpty(root) ? null : SteamLocalCover(root.Replace('/', '\\'), appId);
+            var root = SteamRoot();
+            return string.IsNullOrEmpty(root) ? null : SteamLocalCover(root, appId);
         }
 
         // Steam keeps vertical covers in appcache\librarycache (old and new layouts)
@@ -180,45 +217,198 @@ namespace GameDeck
         }
 
         // ---------------- Epic ----------------
-        // One JSON .item file per installed game in ProgramData\Epic\EpicGamesLauncher\Data\Manifests
+        // Two launchers, and a PC can have either: the current one (installed per user) lists its games in installations.jsonl,
+        // the previous one has a .item file per game in its Manifests folder. The registry says where each keeps its data,
+        // and those records say where each game is, on any drive.
         static IEnumerable<Game> Epic()
         {
-            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                                   @"Epic\EpicGamesLauncher\Data\Manifests");
+            const string key = @"SOFTWARE\Epic Games\EpicGamesLauncher", key32 = @"SOFTWARE\WOW6432Node\Epic Games\EpicGamesLauncher";
+            var folders = new[]
+                {
+                    RegStr(Registry.CurrentUser, key, "AppDataPath"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "com.epicgames.eglv2"),
+                    RegStr(Registry.LocalMachine, key32, "AppDataPath"),
+                    RegStr(Registry.LocalMachine, key, "AppDataPath"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"Epic\EpicGamesLauncher\Data")
+                }
+                .Where(d => !string.IsNullOrWhiteSpace(d)).Select(d => d.Replace('/', '\\').TrimEnd('\\'))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var seen = new HashSet<string>();
+            foreach (var g in folders.SelectMany(EpicInstalls).Concat(folders.SelectMany(EpicManifests)))
+                if (seen.Add(g.Id)) yield return g;
+        }
+
+        // The current launcher
+        static IEnumerable<Game> EpicInstalls(string data)
+        {
+            var journal = Path.Combine(data, "installations.jsonl");
+            var installs = EpicJournal(journal) ?? EpicJournal(journal + ".prev");
+            if (installs == null) yield break;
+            Dictionary<string, EpicInfo> catalog = null;
+            foreach (var (id, r) in installs)
+            {
+                var app = JStr(r, "artifactId"); var dir = JStr(r, "dir")?.Replace('/', '\\'); var ns = JStr(r, "namespace");
+                var item = JStr(r, "itemId") ?? ""; var exe = JStr(r, "launchExecutable");
+                if (JIs(r, "deleted", JsonValueKind.True) || string.IsNullOrEmpty(app) || string.IsNullOrEmpty(dir)) continue;
+                if (ns == "ue" || JIs(r, "isFab", JsonValueKind.True)) continue;                                       // Unreal Engine and its plugins
+                if (JIs(r, "complete", JsonValueKind.False) && string.IsNullOrEmpty(JStr(r, "version"))) continue;     // first download not finished
+                if (!Directory.Exists(dir)) continue;
+
+                // The .item file of a game that came from the previous launcher is kept; for the others there is the catalog
+                var info = EpicKept(data, id);
+                if (info?.Name == null || info.Categories == null)
+                {
+                    catalog ??= EpicCatalog(data, installs.Values.Select(x => JStr(x, "itemId")).Where(x => x != null).ToHashSet());
+                    if (catalog.TryGetValue(item, out var c))
+                        info = info == null ? c : new EpicInfo { Name = info.Name ?? c.Name, Categories = info.Categories ?? c.Categories, PartOfAnother = info.PartOfAnother };
+                }
+                info ??= new EpicInfo();
+                if (!string.IsNullOrEmpty(JStr(r, "parentInstallationId"))) info.PartOfAnother = true;
+                if (!EpicIsGame(info, exe)) continue;
+                yield return EpicGame(app, info.Name ?? EpicFolderName(dir), ns, item, dir);
+            }
+        }
+
+        // The previous launcher
+        static IEnumerable<Game> EpicManifests(string data)
+        {
+            var dir = Path.Combine(data, "Manifests");
             if (!Directory.Exists(dir)) yield break;
             foreach (var file in Directory.GetFiles(dir, "*.item"))
             {
                 Game g = null;
                 try
                 {
-                    using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                    using var doc = JsonDocument.Parse(ReadShared(file));
                     var r = doc.RootElement;
-                    string S(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-                    var app = S("AppName");
-                    var main = S("MainGameAppName");
-                    var loc = S("InstallLocation");
-                    if (app == null || (main != null && main != app)) continue;      // DLC
-                    if (r.TryGetProperty("AppCategories", out var cats) && cats.ValueKind == JsonValueKind.Array)
-                    {
-                        var c = cats.EnumerateArray().Select(x => x.GetString()).ToList();
-                        if (!c.Contains("games") || c.Contains("addons") || c.Contains("plugins")) continue;
-                    }
-                    if (loc == null || !Directory.Exists(loc)) continue;
-                    var ns = S("CatalogNamespace") ?? "";
-                    var item = S("CatalogItemId") ?? "";
-                    g = new Game
-                    {
-                        Id = "epic:" + app,
-                        Name = S("DisplayName") ?? app,
-                        Store = "Epic",
-                        Launch = $"com.epicgames.launcher://apps/{Uri.EscapeDataString(ns)}%3A{Uri.EscapeDataString(item)}%3A{Uri.EscapeDataString(app)}?action=launch&silent=true",
-                        InstallDir = loc
-                    };
+                    var app = JStr(r, "AppName"); var loc = JStr(r, "InstallLocation"); var info = EpicItem(r);
+                    if (app == null || loc == null || !EpicIsGame(info, JStr(r, "LaunchExecutable")) || !Directory.Exists(loc)) continue;
+                    g = EpicGame(app, info.Name ?? app, JStr(r, "CatalogNamespace"), JStr(r, "CatalogItemId"), loc);
                 }
                 catch { }
                 if (g != null) yield return g;
             }
         }
+
+        static Game EpicGame(string app, string name, string ns, string item, string dir)
+        {
+            var id = string.IsNullOrEmpty(ns) || string.IsNullOrEmpty(item) ? Uri.EscapeDataString(app)
+                     : $"{Uri.EscapeDataString(ns)}%3A{Uri.EscapeDataString(item)}%3A{Uri.EscapeDataString(app)}";
+            return new Game { Id = "epic:" + app, Name = name, Store = "Epic", Launch = $"com.epicgames.launcher://apps/{id}?action=launch&silent=true", InstallDir = dir };
+        }
+
+        class EpicInfo { public string Name; public List<string> Categories; public bool PartOfAnother; }
+
+        // DLC and tools are listed like the games. Belonging to another item isn't enough to be a DLC: Fortnite belongs to
+        // its own editor. A DLC has no program to start.
+        static bool EpicIsGame(EpicInfo i, string exe)
+        {
+            if (i.Categories == null) return !i.PartOfAnother;
+            if (!i.Categories.Contains("games") || i.Categories.Contains("addons") || i.Categories.Contains("plugins")) return false;
+            return !i.PartOfAnother || !string.IsNullOrEmpty(exe);
+        }
+
+        static EpicInfo EpicItem(JsonElement r)
+        {
+            var main = JStr(r, "MainGameAppName"); var name = JStr(r, "DisplayName");
+            return new EpicInfo
+            {
+                Name = string.IsNullOrWhiteSpace(name) ? null : name,
+                Categories = r.TryGetProperty("AppCategories", out var c) && c.ValueKind == JsonValueKind.Array ? c.EnumerateArray().Select(x => x.GetString()).ToList() : null,
+                PartOfAnother = !string.IsNullOrEmpty(main) && main != JStr(r, "AppName")
+            };
+        }
+
+        static EpicInfo EpicKept(string data, string installId)
+        {
+            try
+            {
+                var file = Path.Combine(data, "import-scan", "v1-items", installId + ".item");
+                if (!File.Exists(file)) return null;
+                using var doc = JsonDocument.Parse(ReadShared(file));
+                return EpicItem(doc.RootElement);
+            }
+            catch { return null; }
+        }
+
+        // One line per change of an install: the last one says how it is now. Null if the file isn't there or can't be understood
+        static Dictionary<string, JsonElement> EpicJournal(string file)
+        {
+            if (!File.Exists(file)) return null;
+            var last = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            bool any = false;
+            using var reader = OpenShared(file);
+            while (reader.ReadLine() is string line)
+                try
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    any = true;
+                    var id = JStr(doc.RootElement, "installationId");
+                    if (!string.IsNullOrEmpty(id)) last[id] = doc.RootElement.Clone();       // no id: the header
+                }
+                catch (JsonException) { /* a line the launcher is still writing */ }
+            return any ? last : null;
+        }
+
+        // Titles and categories from what the launcher keeps of the catalog, then of the library of the account
+        static Dictionary<string, EpicInfo> EpicCatalog(string data, HashSet<string> wanted)
+        {
+            var found = new Dictionary<string, EpicInfo>();
+            var cache = Path.Combine(data, "cache", "prod");
+            void Read(string file, Action<JsonElement> items)
+            {
+                try
+                {
+                    if (!File.Exists(file)) return;
+                    using var s = OpenShared(file);
+                    using var doc = JsonDocument.Parse(s.BaseStream);
+                    if (doc.RootElement.TryGetProperty("items", out var i)) items(i);
+                }
+                catch { /* the launcher rewrites these files: without them the folder gives the name */ }
+            }
+            Read(Path.Combine(cache, "catalog-cache.json"), items =>
+            {
+                foreach (var e in items.EnumerateObject())
+                {
+                    if (!wanted.Contains(e.Name) || !e.Value.TryGetProperty("item", out var it)) continue;
+                    var title = JStr(it, "title"); List<string> cats = null;
+                    if (it.TryGetProperty("categories", out var c) && c.ValueKind == JsonValueKind.Array && c.GetArrayLength() > 0) cats = c.EnumerateArray().Select(x => JStr(x, "path")).ToList();
+                    found[e.Name] = new EpicInfo { Name = string.IsNullOrWhiteSpace(title) ? null : title.Trim(), Categories = cats, PartOfAnother = JIs(it, "mainGameItem", JsonValueKind.Object) };
+                }
+            });
+            if (wanted.All(w => found.TryGetValue(w, out var f) && f.Name != null)) return found;
+            try
+            {
+                var accounts = Path.Combine(cache, "account");
+                if (Directory.Exists(accounts))
+                    foreach (var dir in Directory.GetDirectories(accounts))
+                        Read(Path.Combine(dir, "library-cache.json"), items =>
+                        {
+                            foreach (var e in items.EnumerateArray())
+                            {
+                                var title = JStr(e, "title"); var id = e.TryGetProperty("appId", out var a) ? JStr(a, "itemId") : null;
+                                if (string.IsNullOrWhiteSpace(title) || id == null || !wanted.Contains(id)) continue;
+                                if (!found.TryGetValue(id, out var f)) found[id] = f = new EpicInfo();
+                                f.Name ??= title.Trim();
+                            }
+                        });
+            }
+            catch { }
+            return found;
+        }
+
+        // "TheEscapists2" -> "The Escapists 2", when nothing else has the title
+        static string EpicFolderName(string dir)
+        {
+            var name = Path.GetFileName(dir.TrimEnd('\\'));
+            return name.Contains(' ') ? name : Regex.Replace(name, @"(?<=\p{Ll})(?=[\p{Lu}\d])|(?<=\d)(?=\p{Lu})", " ");
+        }
+
+        static string JStr(JsonElement e, string key) =>
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+        static bool JIs(JsonElement e, string key, JsonValueKind kind) =>
+            e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == kind;
 
         // ---------------- GOG ----------------
         // HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\<id>
@@ -311,7 +501,7 @@ namespace GameDeck
                 string contentId = null;
                 if (File.Exists(xml))
                 {
-                    var m = Regex.Match(File.ReadAllText(xml), "<contentID>([^<]+)</contentID>", RegexOptions.IgnoreCase);
+                    var m = Regex.Match(ReadShared(xml), "<contentID>([^<]+)</contentID>", RegexOptions.IgnoreCase);
                     if (m.Success) contentId = m.Groups[1].Value.Trim();
                 }
                 if (contentId != null)
@@ -359,7 +549,6 @@ namespace GameDeck
         }
 
         // ---------------- Xbox / Game Pass ----------------
-        // Installed app packages that contain MicrosoftGame.config are games; the Start menu gives name + AUMID
         // Xbox / Microsoft Store games: the app packages registered for this user (Windows' own list in the
         // registry) whose folder holds a MicrosoftGame.config. No PowerShell: registry reads and one small XML per game.
         static IEnumerable<Game> Xbox()
@@ -450,38 +639,28 @@ namespace GameDeck
             try { using var k = hive.OpenSubKey(path); return k?.GetValue(name) as string; } catch { return null; }
         }
 
-        public class UninstallEntry { public string Key, Name, Location, Uninstall, Publisher, Icon; }
+        class UninstallEntry { public string Key, Name, Location, Uninstall, Publisher, Icon; }
 
         static List<UninstallEntry> _uninstallCache;
         static List<UninstallEntry> UninstallEntries()
         {
             if (_uninstallCache != null) return _uninstallCache;
             var list = new List<UninstallEntry>();
-            const string p = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
-            var sources = new List<RegistryKey>();
-            try { sources.Add(RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64).OpenSubKey(p)); } catch { }
-            try { sources.Add(RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32).OpenSubKey(p)); } catch { }
-            try { sources.Add(Registry.CurrentUser.OpenSubKey(p)); } catch { }
-            foreach (var root in sources.Where(s => s != null))
+            WindowsFacts.Keys(WindowsFacts.Uninstall, (key, k) =>
             {
-                using (root)
-                    foreach (var sub in root.GetSubKeyNames())
-                    {
-                        using var k = root.OpenSubKey(sub);
-                        var name = k?.GetValue("DisplayName") as string;
-                        if (string.IsNullOrWhiteSpace(name)) continue;
-                        var icon = (k.GetValue("DisplayIcon") as string)?.Split(',')[0].Trim('"');
-                        var loc = (k.GetValue("InstallLocation") as string)?.Trim('"');
-                        if (string.IsNullOrWhiteSpace(loc) && icon != null && icon.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                            loc = Path.GetDirectoryName(icon);
-                        list.Add(new UninstallEntry
-                        {
-                            Key = sub, Name = name.Trim(), Location = loc, Icon = icon,
-                            Uninstall = k.GetValue("UninstallString") as string,
-                            Publisher = k.GetValue("Publisher") as string
-                        });
-                    }
-            }
+                var name = k.GetValue("DisplayName") as string;
+                if (string.IsNullOrWhiteSpace(name)) return;
+                var icon = (k.GetValue("DisplayIcon") as string)?.Split(',')[0].Trim('"');
+                var loc = (k.GetValue("InstallLocation") as string)?.Trim('"');
+                if (string.IsNullOrWhiteSpace(loc) && icon != null && icon.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    loc = Path.GetDirectoryName(icon);
+                list.Add(new UninstallEntry
+                {
+                    Key = key, Name = name.Trim(), Location = loc, Icon = icon,
+                    Uninstall = k.GetValue("UninstallString") as string,
+                    Publisher = k.GetValue("Publisher") as string
+                });
+            });
             _uninstallCache = list.GroupBy(x => x.Key).Select(x => x.First()).ToList();
             return _uninstallCache;
         }
@@ -504,6 +683,5 @@ namespace GameDeck
             }
             catch { return null; }
         }
-
     }
 }
