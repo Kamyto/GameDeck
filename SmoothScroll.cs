@@ -1,5 +1,4 @@
 using System;
-using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -44,9 +43,12 @@ namespace GameDeck
             if (now == _last) return;              // same frame reported twice
             _last = now;
 
+            // the page can get shorter while it glides (a group closes, the list is emptied) or be hidden: the target
+            // follows, otherwise it would never be reached and this would go on at every frame, even with the panel closed
+            _target = Math.Min(_target, _sv.ScrollableHeight);
             double cur = _sv.VerticalOffset;
             double diff = _target - cur;
-            if (Math.Abs(diff) < 0.5)
+            if (Math.Abs(diff) < 0.5 || !_sv.IsVisible)
             {
                 _sv.ScrollToVerticalOffset(_target);
                 CompositionTarget.Rendering -= OnFrame;
