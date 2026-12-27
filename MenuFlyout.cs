@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Markup;
@@ -21,14 +20,13 @@ namespace GameDeck
         public ImageSource Image;     // or a white picture (store logo), drawn in the text colour
         public Action Act;
         public bool Enabled = true;
-        public bool Checkable;        // shows a check column (filter menu)
-        public bool Checked;
     }
 
     // Windows 11 style menu: rounded, soft shadow, icons, hover, keyboard (arrows, Enter, Esc)
     public static class MenuFlyout
     {
         static Style _rowStyle;
+        static readonly FontFamily IconFont = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), TextFont = new FontFamily("Segoe UI Variable Text, Segoe UI");
 
         static Style RowStyle => _rowStyle ??= (Style)XamlReader.Parse(@"
 <Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='Button'>
@@ -57,7 +55,7 @@ namespace GameDeck
         public static FrameworkElement Build(IList<MenuEntry> items, Action<MenuEntry> pick)
         {
             var stack = new StackPanel();
-            bool anyIcon = items.Any(i => i != null && (i.Glyph != null || i.Image != null || i.Checkable));
+            bool anyIcon = items.Any(i => i != null && (i.Glyph != null || i.Image != null));
             foreach (var it in items)
             {
                 if (it == null)
@@ -82,14 +80,9 @@ namespace GameDeck
                     }
                     else
                     {
-                    var glyph = it.Checkable ? (it.Checked ? "\uE73E" : "") : it.Glyph ?? "";
-                    var icon = new TextBlock
-                    {
-                        Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 16,
-                        VerticalAlignment = VerticalAlignment.Center
-                    };
-                    icon.SetResourceReference(TextBlock.ForegroundProperty, it.Checkable ? "OL.Accent" : "OL.Text");
-                    row.Children.Add(icon);
+                        var icon = new TextBlock { Text = it.Glyph ?? "", FontFamily = IconFont, FontSize = 16, VerticalAlignment = VerticalAlignment.Center };
+                        icon.SetResourceReference(TextBlock.ForegroundProperty, "OL.Text");
+                        row.Children.Add(icon);
                     }
                 }
                 row.ColumnDefinitions.Add(new ColumnDefinition());
@@ -113,7 +106,7 @@ namespace GameDeck
             };
             box.SetResourceReference(Border.BackgroundProperty, "OL.MenuBg");
             box.SetResourceReference(Border.BorderBrushProperty, "OL.MenuStroke");
-            TextElement.SetFontFamily(box, new FontFamily("Segoe UI Variable Text, Segoe UI"));
+            TextElement.SetFontFamily(box, TextFont);
             TextOptions.SetTextRenderingMode(box, TextRenderingMode.Grayscale);
 
             // keyboard: arrows move between rows, Esc closes (handled by the host)
@@ -158,6 +151,7 @@ namespace GameDeck
             // the action runs once this window is gone, so whatever it opens keeps the focus
             Content = MenuFlyout.Build(items, e => { CloseMenu(); if (e.Act != null) Dispatcher.BeginInvoke(e.Act, System.Windows.Threading.DispatcherPriority.Input); });
             Deactivated += (s, e) => CloseMenu();
+            Closing += (s, e) => _closing = true;   // closing it also deactivates it: Close() must not be called a second time
             PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) CloseMenu(); };
         }
 
