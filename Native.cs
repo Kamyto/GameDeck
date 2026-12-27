@@ -39,6 +39,14 @@ namespace GameDeck
             return 1.0;
         }
 
+        [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int processId);
+
+        // Lets the program that is about to start put its window in front (the last click was in this app)
+        public static void AllowForeground()
+        {
+            try { AllowSetForegroundWindow(-1 /*ASFW_ANY*/); } catch { }
+        }
+
         [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
         [DllImport("kernel32.dll")] static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
 
@@ -77,26 +85,29 @@ namespace GameDeck
         // Windows 11 22H2 or later: system backdrops are available
         public static bool SystemBackdropSupported => Environment.OSVersion.Version.Build >= 22621;
 
-        // Windows 11 flyout acrylic over the whole window (the window's glass frame covers the client area).
-        // Also: dark/light material, rounded corners, no Windows open/close animation (the panel has its own).
-        public static bool EnableSystemAcrylic(IntPtr hwnd, bool dark, string material = "Acrylic")
+        // Windows 11 flyout acrylic over the whole window (the window's glass frame covers the client area),
+        // without the Windows open/close animation (the panel has its own)
+        public static bool EnableSystemAcrylic(IntPtr hwnd, bool dark)
         {
             try
             {
-                int darkMode = dark ? 1 : 0;
-                DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
-                int corner = DWMWCP_ROUND;
-                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
-                int noTransitions = 1;
-                DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ref noTransitions, sizeof(int));
+                SetLook(hwnd, dark);
+                Set(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, 1);
                 var m = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
                 DwmExtendFrameIntoClientArea(hwnd, ref m);
-                // 2 = Mica, 4 = Mica Alt (tabbed), 3 = Acrylic (transient window)
-                int backdrop = material == "Mica" ? 2 : material == "MicaAlt" ? 4 : DWMSBT_TRANSIENTWINDOW;
-                return DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int)) == 0;
+                return Set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW) == 0;
             }
             catch { return false; }
         }
+
+        // Dark or light material and border, rounded corners
+        static void SetLook(IntPtr hwnd, bool dark)
+        {
+            Set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, dark ? 1 : 0);
+            Set(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+        }
+
+        static int Set(IntPtr hwnd, int attribute, int value) => DwmSetWindowAttribute(hwnd, attribute, ref value, sizeof(int));
 
         // No system menu / caption buttons on the framed panel window
         public static void RemoveSystemMenu(IntPtr hwnd)
@@ -118,11 +129,7 @@ namespace GameDeck
         {
             try
             {
-                int darkMode = dark ? 1 : 0;
-                DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
-                int corner = DWMWCP_ROUND;
-                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
-
+                SetLook(hwnd, dark);
                 // AccentPolicy wants AABBGGRR
                 uint a = (argbTint >> 24) & 0xFF, r = (argbTint >> 16) & 0xFF, g = (argbTint >> 8) & 0xFF, b = argbTint & 0xFF;
                 var accent = new AccentPolicy
