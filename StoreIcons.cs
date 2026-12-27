@@ -4,7 +4,6 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 
 namespace GameDeck
 {
@@ -27,45 +26,28 @@ namespace GameDeck
                 {
                     using var st = typeof(StoreIcons).Assembly.GetManifestResourceStream($"GameDeck.logos.{kv.Value}.png");
                     if (st == null) continue;
-                    var bmp = new BitmapImage();
-                    bmp.BeginInit();
-                    bmp.CacheOption = BitmapCacheOption.OnLoad;
-                    bmp.StreamSource = st;
-                    bmp.EndInit();
-                    bmp.Freeze();
-                    Icons[kv.Key] = bmp;
+                    Icons[kv.Key] = ThumbCache.Decode(st);
                 }
                 catch { }
             }
-            // Games added by hand: Windows "game" icon
-            var manual = GlyphImage("\uE7FC");
-            if (manual != null) Icons["Manual"] = manual;
+            // Games added by hand
+            Icons["Manual"] = PlusImage();
         }
 
         public static ImageSource Get(string store) =>
             store != null && Icons.TryGetValue(store, out var i) ? i : null;
 
-        // White glyph centred in a 24 px box, like the PNG logos
-        static ImageSource GlyphImage(string glyph)
+        // White disc with a plus cut out of it, in a 24 px box like the PNG logos
+        static ImageSource PlusImage()
         {
-            try
-            {
-                var ft = new FormattedText(glyph, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                    new Typeface(new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal),
-                    16, Brushes.White, 1.0);
-                var geo = ft.BuildGeometry(new Point(0, 0));
-                if (geo.Bounds.IsEmpty) return null;
-                var b = geo.Bounds;
-                var centred = Geometry.Combine(geo, Geometry.Empty, GeometryCombineMode.Union,
-                    new TranslateTransform(12 - (b.X + b.Width / 2), 12 - (b.Y + b.Height / 2)));
-                var group = new DrawingGroup();
-                group.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(new Rect(0, 0, 24, 24))));
-                group.Children.Add(new GeometryDrawing(Brushes.White, null, centred));
-                var img = new DrawingImage(group);
-                img.Freeze();
-                return img;
-            }
-            catch { return null; }
+            var disc = Geometry.Parse("F0 M12,1 A11,11 0 1 0 12,23 A11,11 0 1 0 12,1 Z " +
+                                      "M10.5,6.2 H13.5 V10.5 H17.8 V13.5 H13.5 V17.8 H10.5 V13.5 H6.2 V10.5 H10.5 Z");
+            var group = new DrawingGroup();
+            group.Children.Add(new GeometryDrawing(Brushes.Transparent, null, new RectangleGeometry(new Rect(0, 0, 24, 24))));
+            group.Children.Add(new GeometryDrawing(Brushes.White, null, disc));
+            var img = new DrawingImage(group);
+            img.Freeze();
+            return img;
         }
     }
 
