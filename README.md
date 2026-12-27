@@ -10,8 +10,9 @@ Click the tray icon and a small panel opens with the covers of every game instal
 ## Features
 
 - **All your stores, found automatically**: Steam, Epic Games, Xbox / Microsoft Store (Game Pass), GOG, Ubisoft Connect, EA app and Battle.net. No paths to set up: the launchers and libraries are read wherever they are installed.
-- **Add anything else**: programs, shortcuts or addresses can be added by hand, with optional launch arguments.
-- **Covers**: official Steam covers, plus [SteamGridDB](https://www.steamgriddb.com) covers for games from every store (free API key). Right-click a game → *Set cover* to choose another one.
+- **Add anything else**: pick from the apps installed on the PC, or add programs, shortcuts and addresses by hand, with optional launch arguments.
+- **Covers**: official Steam covers, plus [SteamGridDB](https://www.steamgriddb.com) covers for games from every store (free API key). Right-click a game → *Set cover* to choose another one, even of another game.
+- **Rename**: right-click → *Rename* to write a name of your own or pick the right game from SteamGridDB, and its cover comes along. The name stays after every rescan.
 - **Sorted by last played**: the library follows what you actually play, including games started from Steam itself.
 - **Favorites and hidden games** from the right-click menu.
 - **Type to search**: start typing while the panel is open and the search opens by itself; it folds away when the field is empty. Press Enter to start the first result.
@@ -45,7 +46,7 @@ The icon follows the taskbar theme.
 | Left-click the tray icon | Open / close the panel |
 | Right-click the tray icon | Recent games and Quit |
 | Click a cover | Start the game |
-| Right-click a cover | Play, favorites, install folder, set cover, hide |
+| Right-click a cover | Play, favorites, install folder, set cover, rename, hide |
 | Type in the panel | Search |
 | `Esc` | Close the current page / the panel |
 
