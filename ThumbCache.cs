@@ -1,9 +1,11 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -15,18 +17,16 @@ namespace GameDeck
     // Nothing is blurred at render time, so scrolling stays light.
     public static class ThumbCache
     {
-        // Covers are decoded 10 % larger than the tile so they stay sharp with the 4 % cover zoom
-        // and the 6 % hover zoom.
         public static double DeviceScale = 1.5;                       // device pixels per DIP
-        public static int PixelWidth => (int)Math.Ceiling(TileW * DeviceScale);   // exact on-screen size: less memory per cover
+        static int PixelWidth => (int)Math.Ceiling(TileW * DeviceScale);   // exact on-screen size: less memory per cover
         public const int MaxEntries = 150;                            // ~30 MB at 150 %
 
         // Tile geometry in DIP (must match PanelWindow.xaml)
-        const double TileW = 140, TileH = 210, CoverZoom = 1.0;      // cover is shown whole at rest
+        const double TileW = 140, TileH = 210;
         const double DiscSize = 34, DiscCenterX = TileW - 22, DiscCenterY = TileH - 22;
         const double BlurDip = 8, Saturation = 1.3, Tint = 0.38, RimAlpha = 0.10;
 
-        sealed class Entry { public BitmapSource Thumb, Chip; }
+        sealed class Entry { public BitmapSource Thumb, Chip; public LinkedListNode<string> Node; }   // Node: its place in Order
 
         static readonly Dictionary<string, Entry> Cache = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
         static readonly LinkedList<string> Order = new LinkedList<string>();   // least recently used first, for eviction
@@ -49,7 +49,7 @@ namespace GameDeck
             {
                 if (!Cache.TryGetValue(path, out var e)) { if (Log.Enabled) Log.W($"Thumb MISS {Path.GetFileName(path)}"); return null; }
                 // most recently used goes to the end, so eviction drops covers not seen for a while
-                if (Order.Last?.Value != path) { Order.Remove(path); Order.AddLast(path); }
+                if (e.Node != Order.Last) { Order.Remove(e.Node); Order.AddLast(e.Node); }
                 return e;
             }
         }
@@ -57,7 +57,7 @@ namespace GameDeck
         public static void Invalidate(string path)
         {
             if (string.IsNullOrEmpty(path)) return;
-            lock (Cache) { Cache.Remove(path); Order.Remove(path); }
+            lock (Cache) { if (Cache.Remove(path, out var e)) Order.Remove(e.Node); }
         }
 
         // New covers are decoded for the new scale; covers already in memory are kept (no reload, no flash)
@@ -66,6 +66,13 @@ namespace GameDeck
             if (Math.Abs(scale - DeviceScale) < 0.01) return;
             if (Log.Enabled) Log.W($"ThumbCache: DPI scale {DeviceScale:0.00} -> {scale:0.00}");
             DeviceScale = scale;
+        }
+
+        // The icon on the tile of an app without a cover (72 px): small and only a few, so read at once
+        public static BitmapSource LoadIcon(string path)
+        {
+            try { return string.IsNullOrEmpty(path) || !File.Exists(path) ? null : Decode(path, (int)Math.Ceiling(72 * DeviceScale)); }
+            catch { return null; }
         }
 
         public static void Preload(IEnumerable<string> paths)
@@ -96,44 +103,72 @@ namespace GameDeck
             Task.Run(Work);
         }
 
+        // The file is read while decoding and closed right after. BitmapImage holds on to its source stream for as long
+        // as it lives: with the file loaded in memory, every cover also kept its whole compressed file there.
+        static BitmapImage Decode(string path, int width)
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return Decode(file, width);
+        }
+
+        // The same for a picture already in memory. (A closed BufferedStream lets go of what it reads, a MemoryStream doesn't)
+        public static BitmapImage Decode(byte[] picture, int width)
+        {
+            using var data = new BufferedStream(new MemoryStream(picture));
+            return Decode(data, width);
+        }
+
+        public static BitmapImage Decode(Stream data, int width = 0)       // 0: its own size
+        {
+            var bi = new BitmapImage();
+            bi.BeginInit();
+            bi.CacheOption = BitmapCacheOption.OnLoad;
+            bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
+            bi.StreamSource = data;
+            bi.DecodePixelWidth = width;
+            bi.EndInit();
+            bi.Freeze();
+            return bi;
+        }
+
         static void Work()
         {
             while (true)
             {
                 string path;
+                bool preload;
                 lock (Cache)
                 {
                     var q = HighQ.First != null ? HighQ : LowQ.First != null ? LowQ : null;
                     if (q == null) { _workers--; return; }
+                    preload = q == LowQ;
                     path = q.First.Value;
                     q.RemoveFirst();
                 }
 
                 Entry entry = null;
                 var sw = System.Diagnostics.Stopwatch.StartNew();
+                var t = Thread.CurrentThread;
+                var prio = t.Priority;
                 try
                 {
+                    if (preload) t.Priority = ThreadPriority.BelowNormal;   // covers nobody is waiting for give way to everything else
                     if (File.Exists(path))
                     {
-                        var bi = new BitmapImage();
-                        bi.BeginInit();
-                        bi.CacheOption = BitmapCacheOption.OnLoad;
-                        bi.CreateOptions = BitmapCreateOptions.IgnoreColorProfile;
-                        bi.StreamSource = new MemoryStream(File.ReadAllBytes(path));
-                        bi.DecodePixelWidth = PixelWidth;
-                        bi.EndInit();
-                        bi.Freeze();
+                        var bi = Decode(path, PixelWidth);
                         entry = new Entry { Thumb = bi };
                         try { entry.Chip = MakeChip(bi); } catch { }
                     }
                 }
                 catch { }
+                finally { if (preload) t.Priority = prio; }
 
                 lock (Cache)
                 {
                     Pending.Remove(path);
                     if (entry != null)
                     {
+                        if (Cache.Remove(path, out var previous)) Order.Remove(previous.Node);
                         // drop the least recently used covers when the cache is full
                         while (Cache.Count >= MaxEntries && Order.First != null)
                         {
@@ -141,9 +176,8 @@ namespace GameDeck
                             Cache.Remove(Order.First.Value);
                             Order.RemoveFirst();
                         }
+                        entry.Node = Order.AddLast(path);
                         Cache[path] = entry;
-                        Order.Remove(path);
-                        Order.AddLast(path);
                     }
                 }
                 if (Log.Enabled) Log.W($"Thumb decoded {Path.GetFileName(path)} in {sw.ElapsedMilliseconds} ms ok={entry != null}");
@@ -166,15 +200,12 @@ namespace GameDeck
         {
             var src = thumb.Format == PixelFormats.Bgra32 ? thumb : new FormatConvertedBitmap(thumb, PixelFormats.Bgra32, null, 0);
             int tw = src.PixelWidth, th = src.PixelHeight;
-            var px = new byte[tw * th * 4];
-            src.CopyPixels(px, tw * 4, 0);
 
             double scale = DeviceScale;                        // device pixels per DIP
 
-            // Part of the thumb that is visible in the tile (UniformToFill, centred, then zoomed)
+            // Part of the thumb that is visible in the tile (UniformToFill, centred)
             double visW = tw, visH = th;
             if (tw / (double)th > TileW / TileH) visW = th * TileW / TileH; else visH = tw * TileH / TileW;
-            visW /= CoverZoom; visH /= CoverZoom;
             double x0 = (tw - visW) / 2, y0 = (th - visH) / 2;
             double k = visW / TileW;                           // thumb pixels per DIP
 
@@ -189,51 +220,66 @@ namespace GameDeck
             double half = DiscSize / 2 * k;
             int rx0 = (int)Math.Floor(cx - half) - pad, ry0 = (int)Math.Floor(cy - half) - pad;
             int rw = (int)Math.Ceiling(half * 2) + pad * 2, rh = rw;
-            var reg = new float[rw * rh * 3];
-            for (int y = 0; y < rh; y++)
-                for (int x = 0; x < rw; x++)
-                {
-                    int sx = Math.Clamp(rx0 + x, 0, tw - 1), sy = Math.Clamp(ry0 + y, 0, th - 1);
-                    int si = (sy * tw + sx) * 4, di = (y * rw + x) * 3;
-                    reg[di] = px[si]; reg[di + 1] = px[si + 1]; reg[di + 2] = px[si + 2];
-                }
 
-            int br = Math.Max(1, (int)Math.Round(sigma));
-            for (int pass = 0; pass < 3; pass++) { BoxH(reg, rw, rh, br); BoxV(reg, rw, rh, br); }
+            // Only the pixels of that region are read, into buffers that are used again for the next cover
+            var box = new Int32Rect(Math.Clamp(rx0, 0, tw - 1), Math.Clamp(ry0, 0, th - 1), 0, 0);
+            box.Width = Math.Clamp(rx0 + rw - 1, 0, tw - 1) - box.X + 1;
+            box.Height = Math.Clamp(ry0 + rh - 1, 0, th - 1) - box.Y + 1;
+            var px = ArrayPool<byte>.Shared.Rent(box.Width * box.Height * 4);
+            var reg = ArrayPool<float>.Shared.Rent(rw * rh * 3);
+            try
+            {
+                src.CopyPixels(box, px, box.Width * 4, 0);
+                for (int y = 0; y < rh; y++)
+                    for (int x = 0; x < rw; x++)
+                    {
+                        int sx = Math.Clamp(rx0 + x, 0, tw - 1) - box.X, sy = Math.Clamp(ry0 + y, 0, th - 1) - box.Y;
+                        int si = (sy * box.Width + sx) * 4, di = (y * rw + x) * 3;
+                        reg[di] = px[si]; reg[di + 1] = px[si + 1]; reg[di + 2] = px[si + 2];
+                    }
 
-            var outPx = new byte[size * size * 4];
-            double rimWidth = Math.Max(1, scale);
-            for (int y = 0; y < size; y++)
-                for (int x = 0; x < size; x++)
-                {
-                    double dx = x + 0.5 - r, dy = y + 0.5 - r;
-                    double d = Math.Sqrt(dx * dx + dy * dy);
-                    double a = Math.Clamp(r - d + 0.5, 0, 1);
-                    if (a <= 0) continue;
+                int br = Math.Max(1, (int)Math.Round(sigma));
+                for (int pass = 0; pass < 3; pass++) { BoxH(reg, rw, rh, br); BoxV(reg, rw, rh, br); }
 
-                    // sample the blurred region (bilinear)
-                    double fx = pad + (x + 0.5) / size * (rw - pad * 2) - 0.5;
-                    double fy = pad + (y + 0.5) / size * (rh - pad * 2) - 0.5;
-                    Sample(reg, rw, rh, fx, fy, out double b, out double g, out double rr);
+                var outPx = new byte[size * size * 4];
+                double rimWidth = Math.Max(1, scale);
+                for (int y = 0; y < size; y++)
+                    for (int x = 0; x < size; x++)
+                    {
+                        double dx = x + 0.5 - r, dy = y + 0.5 - r;
+                        double d = Math.Sqrt(dx * dx + dy * dy);
+                        double a = Math.Clamp(r - d + 0.5, 0, 1);
+                        if (a <= 0) continue;
 
-                    // saturate
-                    double gray = 0.0722 * b + 0.7152 * g + 0.2126 * rr;
-                    b = gray + (b - gray) * Saturation; g = gray + (g - gray) * Saturation; rr = gray + (rr - gray) * Saturation;
-                    // dark tint
-                    b *= 1 - Tint; g *= 1 - Tint; rr *= 1 - Tint;
-                    // thin light rim
-                    if (d > r - rimWidth) { b += (255 - b) * RimAlpha; g += (255 - g) * RimAlpha; rr += (255 - rr) * RimAlpha; }
+                        // sample the blurred region (bilinear)
+                        double fx = pad + (x + 0.5) / size * (rw - pad * 2) - 0.5;
+                        double fy = pad + (y + 0.5) / size * (rh - pad * 2) - 0.5;
+                        Sample(reg, rw, rh, fx, fy, out double b, out double g, out double rr);
 
-                    int oi = (y * size + x) * 4;
-                    outPx[oi] = (byte)Math.Clamp(b * a, 0, 255);
-                    outPx[oi + 1] = (byte)Math.Clamp(g * a, 0, 255);
-                    outPx[oi + 2] = (byte)Math.Clamp(rr * a, 0, 255);
-                    outPx[oi + 3] = (byte)Math.Round(a * 255);
-                }
+                        // saturate
+                        double gray = 0.0722 * b + 0.7152 * g + 0.2126 * rr;
+                        b = gray + (b - gray) * Saturation; g = gray + (g - gray) * Saturation; rr = gray + (rr - gray) * Saturation;
+                        // dark tint
+                        b *= 1 - Tint; g *= 1 - Tint; rr *= 1 - Tint;
+                        // thin light rim
+                        if (d > r - rimWidth) { b += (255 - b) * RimAlpha; g += (255 - g) * RimAlpha; rr += (255 - rr) * RimAlpha; }
 
-            var bmp = BitmapSource.Create(size, size, 96 * scale, 96 * scale, PixelFormats.Pbgra32, null, outPx, size * 4);
-            bmp.Freeze();
-            return bmp;
+                        int oi = (y * size + x) * 4;
+                        outPx[oi] = (byte)Math.Clamp(b * a, 0, 255);
+                        outPx[oi + 1] = (byte)Math.Clamp(g * a, 0, 255);
+                        outPx[oi + 2] = (byte)Math.Clamp(rr * a, 0, 255);
+                        outPx[oi + 3] = (byte)Math.Round(a * 255);
+                    }
+
+                var bmp = BitmapSource.Create(size, size, 96 * scale, 96 * scale, PixelFormats.Pbgra32, null, outPx, size * 4);
+                bmp.Freeze();
+                return bmp;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(px);
+                ArrayPool<float>.Shared.Return(reg);
+            }
         }
 
         static void Sample(float[] img, int w, int h, double fx, double fy, out double b, out double g, out double r)
