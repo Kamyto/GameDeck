@@ -23,6 +23,8 @@ namespace GameDeck
         public DateTime LastPlayed { get; set; }
         public bool NoCoverFound { get; set; }    // SteamGridDB returned nothing; don't retry every start
         public bool CustomCover { get; set; }     // chosen with "Set cover": kept over scans
+        public string OriginalName { get; set; }  // the name before "Rename"; null: never renamed
+        public string CoverGameId { get; set; }   // the game of SteamGridDB picked in "Rename": its covers are used
 
         private string _cover;
         public string CoverPath
@@ -59,6 +61,12 @@ namespace GameDeck
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Chip)));
         }
 
+        // Large icon of an app added from the installed ones: shown on the tile until there is a cover
+        public string IconPath { get; set; }
+        System.Windows.Media.ImageSource _icon;
+        [JsonIgnore]
+        public System.Windows.Media.ImageSource Icon => _icon ??= ThumbCache.LoadIcon(IconPath);
+
         public DateTime InstalledAt { get; set; }      // folder creation time (or when added by hand)
 
         private bool _fav;
@@ -70,6 +78,34 @@ namespace GameDeck
         }
 
         public event PropertyChangedEventHandler PropertyChanged;
+
+        public void Rename(string name)
+        {
+            Name = name;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(""));   // "" = every property
+        }
+
+        // Takes the values of a fresh scan. The object stays the same, so whatever points to it (the tile on screen,
+        // an open menu, the cover page, a download in progress) keeps working, and only what changed is drawn again.
+        internal void UpdateFrom(Game g)
+        {
+            bool shown = Name != g.Name || Store != g.Store;
+            Name = g.Name;
+            Store = g.Store;
+            Launch = g.Launch;
+            Args = g.Args;
+            WorkDir = g.WorkDir;
+            InstallDir = g.InstallDir;
+            SteamAppId = g.SteamAppId;
+            LastPlayed = g.LastPlayed;
+            InstalledAt = g.InstalledAt;
+            NoCoverFound = g.NoCoverFound;
+            CustomCover = g.CustomCover;
+            OriginalName = g.OriginalName;
+            CoverGameId = g.CoverGameId;
+            if (_cover != g._cover) CoverPath = g._cover;
+            if (shown) PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(""));   // "" = every property
+        }
     }
 
     public class Settings
@@ -81,9 +117,23 @@ namespace GameDeck
         [JsonPropertyName("SteamGridDbKeyProtected")]
         public string KeyProtected
         {
-            get => Dpapi.Protect(SteamGridDbKey);
-            set { var k = Dpapi.Unprotect(value); if (!string.IsNullOrEmpty(k)) SteamGridDbKey = k; }
+            get
+            {
+                // encrypted again only when the key changes, not at every save
+                if (string.IsNullOrEmpty(_protected) || _protectedFor != SteamGridDbKey)
+                {
+                    _protected = Dpapi.Protect(SteamGridDbKey);
+                    _protectedFor = SteamGridDbKey;
+                }
+                return _protected;
+            }
+            set
+            {
+                var k = Dpapi.Unprotect(value);
+                if (!string.IsNullOrEmpty(k)) { SteamGridDbKey = _protectedFor = k; _protected = value; }
+            }
         }
+        string _protected, _protectedFor;
 
         // older versions saved the key in clear: it is read once and never written again
         [JsonPropertyName("SteamGridDbKey"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -110,6 +160,7 @@ namespace GameDeck
         public static readonly string Dir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GameDeck");
         public static readonly string CoverDir = Path.Combine(Dir, "covers");
+        public static readonly string IconDir = Path.Combine(Dir, "icons");
         // A debug copy (debug.flag next to the exe) keeps its own copy of the library next to the exe,
         // so it can run beside the normal app without touching its data (covers are shared)
         static string DataDir => Log.Enabled ? Path.Combine(AppContext.BaseDirectory, "data") : Dir;
@@ -127,7 +178,16 @@ namespace GameDeck
                     File.Copy(real, FilePath);
                 }
                 if (File.Exists(FilePath))
-                    return JsonSerializer.Deserialize<LibraryData>(File.ReadAllText(FilePath), Opts) ?? new LibraryData();
+                {
+                    var data = JsonSerializer.Deserialize<LibraryData>(File.ReadAllText(FilePath), Opts) ?? new LibraryData();
+                    // a file edited by hand can have empty parts
+                    data.Settings ??= new Settings();
+                    data.Games ??= new List<Game>();
+                    data.Hidden ??= new HashSet<string>();
+                    data.Favorites ??= new HashSet<string>();
+                    data.Games.RemoveAll(g => g?.Id == null);
+                    return data;
+                }
             }
             catch { /* corrupted file: start fresh, keep a backup */
                 try { File.Copy(FilePath, FilePath + ".bak", true); } catch { }
@@ -135,20 +195,26 @@ namespace GameDeck
             return new LibraryData();
         }
 
+        static byte[] _saved;   // the file as it was last written
+
         public static void Save(LibraryData data)
         {
             try
             {
+                var json = JsonSerializer.SerializeToUtf8Bytes(data, Opts);
+                if (_saved != null && json.AsSpan().SequenceEqual(_saved) && File.Exists(FilePath)) return;   // nothing new to write
                 Directory.CreateDirectory(DataDir);
                 var tmp = FilePath + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(data, Opts));
+                File.WriteAllBytes(tmp, json);
                 File.Move(tmp, FilePath, true);
+                _saved = json;
             }
             catch { }
         }
 
-        // Merge a fresh scan with the stored library: keep manual games and per-game user data
-        public static List<Game> Merge(List<Game> old, List<Game> scanned)
+        // Merge a fresh scan with the stored library: keep manual games, per-game user data and the games
+        // of the stores that couldn't be read this time (unread)
+        public static List<Game> Merge(List<Game> old, List<Game> scanned, ICollection<string> unread = null)
         {
             var byId = old.GroupBy(g => g.Id).ToDictionary(g => g.Key, g => g.First());
             var result = new List<Game>();
@@ -158,12 +224,16 @@ namespace GameDeck
                 {
                     if (prev.LastPlayed > g.LastPlayed) g.LastPlayed = prev.LastPlayed;   // newest of: launched here, or by the store
                     g.NoCoverFound = prev.NoCoverFound;
-                    if (prev.CustomCover && File.Exists(prev.CoverPath ?? "")) { g.CoverPath = prev.CoverPath; g.CustomCover = true; }
+                    if (prev.OriginalName != null) { g.OriginalName = g.Name; g.Name = prev.Name; }   // renamed here: the new name stays
+                    g.CoverGameId = prev.CoverGameId;
+                    if ((prev.CustomCover || prev.CoverGameId != null) && File.Exists(prev.CoverPath ?? "")) { g.CoverPath = prev.CoverPath; g.CustomCover = prev.CustomCover; }
                     else if (string.IsNullOrEmpty(g.CoverPath) && File.Exists(prev.CoverPath ?? "")) g.CoverPath = prev.CoverPath;
+                    prev.UpdateFrom(g);
+                    result.Add(prev);
                 }
-                result.Add(g);
+                else result.Add(g);
             }
-            result.AddRange(old.Where(g => g.Manual));
+            result.AddRange(old.Where(g => g.Manual || unread?.Contains(g.Store) == true));
             return result;
         }
     }
