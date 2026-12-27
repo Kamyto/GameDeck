@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
-using Microsoft.Win32;
 
 namespace GameDeck
 {
@@ -14,7 +13,6 @@ namespace GameDeck
         public static LibraryData Data { get; private set; }
         public static bool Scanning { get; private set; }
         public static DateTime LastScan { get; private set; }
-        public static string LastLog { get; private set; } = "";
 
         public static event Action Changed;          // list content changed
         public static event Action ScanStateChanged; // scanning started/finished
@@ -29,10 +27,7 @@ namespace GameDeck
 
         static void ApplyUserData()
         {
-            foreach (var g in Data.Games)
-            {
-                g.IsFavorite = Data.Favorites.Contains(g.Id);
-            }
+            foreach (var g in Data.Games) g.IsFavorite = Data.Favorites.Contains(g.Id);
         }
 
         public static IEnumerable<Game> Visible() =>
@@ -48,25 +43,23 @@ namespace GameDeck
         {
             if (Scanning) return;
             Scanning = true;
-            ScanStateChanged?.Invoke();
-            var log = new List<string>();
             try
             {
+                ScanStateChanged?.Invoke();
                 Scanners.ResetCache();
                 var scanned = await Task.Run(() =>
                 {
                     var t = System.Threading.Thread.CurrentThread;
                     var prio = t.Priority;
                     t.Priority = System.Threading.ThreadPriority.BelowNormal;   // background work stays in the background
-                    try { return Scanners.ScanAll(s => { lock (log) log.Add(s); }); }
-                    finally { t.Priority = prio; }
+                    try { return Scanners.ScanAll(); }
+                    finally { Scanners.ResetCache(); t.Priority = prio; }   // the list of installed programs is needed only here
                 });
-                Data.Games = Storage.Merge(Data.Games, scanned);
+                Data.Games = Storage.Merge(Data.Games, scanned, Scanners.Failed);
                 ApplyUserData();
                 Save();
             }
-            catch (Exception ex) { log.Add("error: " + ex.Message); }
-            LastLog = string.Join("\n", log);
+            catch (Exception ex) { Log.W("Scan: " + ex); }
             LastScan = DateTime.Now;
             Scanning = false;
             ScanStateChanged?.Invoke();
@@ -78,7 +71,7 @@ namespace GameDeck
         // ---- Steam "last played": Steam rewrites localconfig.vdf when games are played, so the order
         // follows without a rescan. Watching a file costs nothing until it changes. ----
         static readonly List<FileSystemWatcher> _steamWatch = new();
-        static System.Threading.Timer _steamTimer;
+        static readonly System.Threading.Timer _steamTimer = new(_ => RefreshSteamPlayed());
 
         public static void WatchSteam()
         {
@@ -101,7 +94,6 @@ namespace GameDeck
 
         static void SteamConfigChanged(object sender, FileSystemEventArgs e)
         {
-            _steamTimer ??= new System.Threading.Timer(_ => RefreshSteamPlayed());
             _steamTimer.Change(5000, System.Threading.Timeout.Infinite);   // Steam writes in bursts: read once it's done
         }
 
@@ -130,25 +122,94 @@ namespace GameDeck
             }));
         }
 
+        static readonly System.Threading.SemaphoreSlim _coverRun = new(1, 1);
+
         public static async Task FetchCoversAsync()
         {
-            var key = Data.Settings.SteamGridDbKey;
-            if (string.IsNullOrWhiteSpace(key)) return;
-            var missing = Visible().Where(g => !g.NoCoverFound && (string.IsNullOrEmpty(g.CoverPath) || !File.Exists(g.CoverPath))).ToList();
-            if (missing.Count == 0) return;
-            await Covers.FetchMissing(missing, key, (g, path) =>
+            await _coverRun.WaitAsync();   // one run at a time: two together would download the same covers twice
+            try
             {
-                if (path == null) g.NoCoverFound = true;
-                else { ThumbCache.Invalidate(path); g.CoverPath = path; }
-            });
-            Save();
+                var key = Data.Settings.SteamGridDbKey;
+                if (string.IsNullOrWhiteSpace(key)) return;
+                var missing = Visible().Where(g => !g.NoCoverFound && (string.IsNullOrEmpty(g.CoverPath) || !File.Exists(g.CoverPath))).ToList();
+                if (missing.Count == 0) return;
+                int done = 0;
+                await Covers.FetchMissing(missing, key.Trim(), (g, path) =>
+                {
+                    if (g.CustomCover && File.Exists(g.CoverPath)) return;   // chosen by hand while this one was coming
+                    if (path == null) g.NoCoverFound = true;
+                    else { ThumbCache.Invalidate(path); g.CoverPath = path; }
+                    if (++done % 10 == 0) Save();   // if the PC is turned off meanwhile, these aren't downloaded again
+                });
+                Save();
+            }
+            finally { _coverRun.Release(); }
         }
 
-        public static void Launch(Game g)
+        // The new name stays over scans. gameId: the game of SteamGridDB it was taken from, or null for a name of one's own
+        public static void Rename(Game g, string name, string gameId)
+        {
+            var original = g.OriginalName ?? g.Name;
+            g.OriginalName = name == original ? null : original;
+            g.CoverGameId = gameId;
+            g.NoCoverFound = false;
+            g.Rename(name);
+            Save();
+            Changed?.Invoke();
+            if (!g.CustomCover) _ = RenewCoverAsync(g, g.OriginalName == null);
+        }
+
+        // Looks for the cover again after a rename. Without another one the game keeps the one it has,
+        // but back to its first name (original) it must not keep the cover of another game
+        static async Task RenewCoverAsync(Game g, bool original)
+        {
+            await _coverRun.WaitAsync();
+            try
+            {
+                // Steam games are known by their number, not by name: their own cover is always the right one
+                var path = g.CoverGameId == null ? Scanners.SteamOfficialCover(g.SteamAppId) : null;
+                var key = Data.Settings.SteamGridDbKey;
+                if (path == null && !string.IsNullOrWhiteSpace(key)) path = await Covers.FetchOne(g, key.Trim());
+                if (g.CustomCover) return;             // chosen by hand meanwhile
+                var old = g.CoverPath;
+                bool searched = path != null || !string.IsNullOrWhiteSpace(key);
+                if (path == null && searched) g.NoCoverFound = original || !File.Exists(old ?? "");
+                if (path != null || (original && searched))
+                {
+                    ThumbCache.Invalidate(path);
+                    g.CoverPath = path;
+                    DropCover(old, path);
+                }
+                Save();
+            }
+            catch { /* no connection: a game without a cover is looked for again the next time */ }
+            finally { _coverRun.Release(); }
+        }
+
+        // Deletes a downloaded cover that nothing shows any more (never Steam's own files)
+        public static void DropCover(string old, string now = null)
+        {
+            if (old == null || old.Equals(now, StringComparison.OrdinalIgnoreCase) || !old.StartsWith(Storage.CoverDir + "\\", StringComparison.OrdinalIgnoreCase)) return;
+            ThumbCache.Invalidate(old);
+            try { File.Delete(old); } catch { }
+        }
+
+        // Without keeping the interface waiting: Windows can take a while to start a program
+        // (antivirus, a disk that is asleep, a store that isn't running)
+        public static async Task LaunchAsync(Game g)
+        {
+            Native.AllowForeground();          // the game can come to the front even if the panel is gone by then
+            await Task.Run(() => Start(g));
+            g.LastPlayed = DateTime.Now;
+            Save();
+            Changed?.Invoke();
+        }
+
+        static void Start(Game g)
         {
             ProcessStartInfo psi;
             if (g.Launch.StartsWith("shell:", StringComparison.OrdinalIgnoreCase))
-                psi = new ProcessStartInfo("explorer.exe", g.Launch);
+                psi = new ProcessStartInfo("explorer.exe", $"\"{g.Launch}\"");
             else if (File.Exists(g.Launch))
                 psi = new ProcessStartInfo(g.Launch)
                 {
@@ -158,10 +219,7 @@ namespace GameDeck
                 };
             else
                 psi = new ProcessStartInfo(g.Launch) { Arguments = g.Args ?? "", UseShellExecute = true };
-            Process.Start(psi);
-            g.LastPlayed = DateTime.Now;
-            Save();
-            Changed?.Invoke();
+            using var started = Process.Start(psi);
         }
 
         public static void ToggleFavorite(Game g)
@@ -191,8 +249,12 @@ namespace GameDeck
         public static void Remove(Game g)
         {
             Data.Games.Remove(g);
+            Data.Favorites.Remove(g.Id);
+            Data.Hidden.Remove(g.Id);
             Save();
             Changed?.Invoke();
+            DropCover(g.CoverPath);
+            if (!string.IsNullOrEmpty(g.IconPath)) try { File.Delete(g.IconPath); } catch { }
         }
 
         public static void NotifyChanged() => Changed?.Invoke();
@@ -204,18 +266,6 @@ namespace GameDeck
             var v = Ordered(Visible()).ToList();
             var first = v.Where(g => g.IsFavorite).Take(12).Concat(v).Take(ThumbCache.MaxEntries);
             ThumbCache.Preload(first.Select(g => g.CoverPath).Where(p => !string.IsNullOrEmpty(p)).Distinct());
-        }
-
-        // "Start with Windows" was removed (the exe goes in the Startup folder instead):
-        // the old sign-in entry is deleted so it can't start a second, older copy
-        public static void RemoveOldStartupEntry()
-        {
-            try
-            {
-                using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true);
-                if (k?.GetValue("OneLauncher") != null) k.DeleteValue("OneLauncher", false);   // left by the old OneLauncher
-            }
-            catch { }
         }
     }
 }
