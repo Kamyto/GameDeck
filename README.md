@@ -7,6 +7,16 @@
 A lightweight game launcher that lives in the Windows system tray.
 Click the tray icon and a small panel opens with the covers of every game installed on your PC, from all your stores, in one place.
 
+<p align="center">
+  <img src="docs/library-dark.png" width="490" alt="The panel with the covers of the games, each with the logo of its store">
+</p>
+
+| Right-click menu | Settings | Light theme |
+| --- | --- | --- |
+| <img src="docs/game-menu.png" width="260" alt="Menu of a game: play, favorites, install folder, cover, rename, hide"> | <img src="docs/settings.png" width="260" alt="Settings page inside the panel"> | <img src="docs/library-light.png" width="260" alt="The library with the light theme"> |
+
+<p align="center"><sub>The games and their covers are made up for these pictures. Transparency effects are off.</sub></p>
+
 ## Features
 
 - **All your stores, found automatically**: Steam, Epic Games, Xbox / Microsoft Store (Game Pass), GOG, Ubisoft Connect, EA app and Battle.net. No paths to set up: the launchers and libraries are read wherever they are installed.
