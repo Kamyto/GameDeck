@@ -79,3 +79,7 @@ Dependencies: [WPF-UI](https://github.com/lepoco/wpfui).
 - Game Deck is an unofficial, personal project. It is not affiliated with, endorsed by or sponsored by Valve, Epic Games, Microsoft, GOG, Ubisoft, Electronic Arts, Blizzard Entertainment, SteamGridDB or any game publisher.
 - Store names, logos, game titles and cover art belong to their respective owners. The logos are used only to show which store a game comes from.
 - The software is provided "as is", without warranty of any kind.
+
+## License
+
+[MIT](LICENSE). It covers the code of Game Deck, not the store logos, names and cover art, which belong to their owners.
