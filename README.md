@@ -73,4 +73,9 @@ Dependencies: [WPF-UI](https://github.com/lepoco/wpfui).
 ## Credits
 
 - Covers from [SteamGridDB](https://www.steamgriddb.com) and Steam.
-- Store names and logos are trademarks of their respective owners. Game Deck is not affiliated with any of them.
+
+## Disclaimer
+
+- Game Deck is an unofficial, personal project. It is not affiliated with, endorsed by or sponsored by Valve, Epic Games, Microsoft, GOG, Ubisoft, Electronic Arts, Blizzard Entertainment, SteamGridDB or any game publisher.
+- Store names, logos, game titles and cover art belong to their respective owners. The logos are used only to show which store a game comes from.
+- The software is provided "as is", without warranty of any kind.
